@@ -35,7 +35,7 @@ function createFakeChildProcess() {
 }
 
 describe('buildGo2RtcConfig', () => {
-  it('generates YAML with loopback api, webrtc listen, and hostIp candidate when set', () => {
+  it('generates YAML with loopback api, loopback rtsp, webrtc listen, and hostIp candidate when set', () => {
     const yaml = buildGo2RtcConfig({
       go2rtcPort: 1984,
       webrtcPort: 8555,
@@ -44,6 +44,8 @@ describe('buildGo2RtcConfig', () => {
 
     expect(yaml).toContain('api:');
     expect(yaml).toContain('  listen: "127.0.0.1:1984"');
+    expect(yaml).toContain('rtsp:');
+    expect(yaml).toContain('  listen: "127.0.0.1:8554"');
     expect(yaml).toContain('webrtc:');
     expect(yaml).toContain('  listen: ":8555"');
     expect(yaml).toContain('  candidates:');
@@ -59,6 +61,8 @@ describe('buildGo2RtcConfig', () => {
 
     expect(yaml).toContain('api:');
     expect(yaml).toContain('  listen: "127.0.0.1:1984"');
+    expect(yaml).toContain('rtsp:');
+    expect(yaml).toContain('  listen: "127.0.0.1:8554"');
     expect(yaml).toContain('webrtc:');
     expect(yaml).toContain('  listen: ":8555"');
     expect(yaml).not.toContain('candidates:');
@@ -144,6 +148,51 @@ describe('parseGo2RtcStreamStats', () => {
       producerCount: 2,
     });
   });
+
+  it('ignores self-referential ffmpeg MJPEG transcode producers so they never double-count or mask primary stalls', () => {
+    const withPrimary = {
+      cambot: {
+        producers: [
+          {
+            url: 'exec:ffmpeg -i /dev/video0 -c:v h264_v4l2m2m -f rtsp {output}',
+            medias: ['video, sendonly, H264'],
+            receivers: [{ bytes: 25000, codec: { codec_type: 'video' } }],
+          },
+          {
+            url: 'ffmpeg:cambot#video=mjpeg',
+            medias: ['video, sendonly, JPEG'],
+            receivers: [{ bytes: 999999, codec: { codec_type: 'video' } }],
+          },
+        ],
+      },
+    };
+
+    expect(parseGo2RtcStreamStats(withPrimary, 'cambot')).toEqual({
+      active: true,
+      videoBytes: 25000,
+      audioBytes: 0,
+      producerCount: 1,
+    });
+
+    const onlyTranscode = {
+      cambot: {
+        producers: [
+          {
+            url: 'ffmpeg:cambot#video=mjpeg',
+            medias: ['video, sendonly, JPEG'],
+            receivers: [{ bytes: 8888, codec: { codec_type: 'video' } }],
+          },
+        ],
+      },
+    };
+
+    expect(parseGo2RtcStreamStats(onlyTranscode, 'cambot')).toEqual({
+      active: false,
+      videoBytes: 0,
+      audioBytes: 0,
+      producerCount: 0,
+    });
+  });
 });
 
 describe('Go2RtcManager', () => {
@@ -172,16 +221,22 @@ describe('Go2RtcManager', () => {
     expect(fetchFn).toHaveBeenNthCalledWith(
       1,
       'http://127.0.0.1:1984/api/streams?src=cambot',
-      { method: 'DELETE' },
+      expect.objectContaining({
+        method: 'DELETE',
+        signal: expect.any(AbortSignal),
+      }),
     );
     expect(fetchFn).toHaveBeenNthCalledWith(
       2,
       'http://127.0.0.1:1984/api/streams?name=cambot&src=exec%3Av&src=exec%3Aa',
-      { method: 'PUT' },
+      expect.objectContaining({
+        method: 'PUT',
+        signal: expect.any(AbortSignal),
+      }),
     );
   });
 
-  it('deletes a stream via DELETE /api/streams?src=<name>', async () => {
+  it('deletes a stream via DELETE /api/streams?src=<name> with timeout signal', async () => {
     const cfg = loadConfig({ GO2RTC_PORT: '1984' });
     const fetchFn = vi
       .fn<typeof fetch>()
@@ -192,11 +247,14 @@ describe('Go2RtcManager', () => {
 
     expect(fetchFn).toHaveBeenCalledWith(
       'http://127.0.0.1:1984/api/streams?src=cambot',
-      { method: 'DELETE' },
+      expect.objectContaining({
+        method: 'DELETE',
+        signal: expect.any(AbortSignal),
+      }),
     );
   });
 
-  it('fetches stream stats via GET /api/streams', async () => {
+  it('fetches stream stats via GET /api/streams with timeout signal', async () => {
     const cfg = loadConfig({ GO2RTC_PORT: '1984' });
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(
       new Response(
@@ -217,7 +275,12 @@ describe('Go2RtcManager', () => {
     const manager = new Go2RtcManager(cfg, { fetchFn });
     const stats = await manager.getStreamStats('cambot');
 
-    expect(fetchFn).toHaveBeenCalledWith('http://127.0.0.1:1984/api/streams');
+    expect(fetchFn).toHaveBeenCalledWith(
+      'http://127.0.0.1:1984/api/streams',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(stats).toEqual({
       active: true,
       videoBytes: 4200,
@@ -226,7 +289,7 @@ describe('Go2RtcManager', () => {
     });
   });
 
-  it('grabSnapshotJpeg returns JPEG Buffer and throws on non-2xx or empty body', async () => {
+  it('grabSnapshotJpeg returns JPEG Buffer with timeout signal and throws on non-2xx or empty body', async () => {
     const cfg = loadConfig({ GO2RTC_PORT: '1984' });
     const jpegBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
     const fetchFn = vi
@@ -241,6 +304,9 @@ describe('Go2RtcManager', () => {
     expect(fetchFn).toHaveBeenNthCalledWith(
       1,
       'http://127.0.0.1:1984/api/frame.jpeg?src=cambot',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
     );
     expect(Buffer.isBuffer(buf)).toBe(true);
     expect(buf).toEqual(Buffer.from(jpegBytes));
@@ -299,7 +365,12 @@ describe('Go2RtcManager', () => {
     const expectedYamlPath = path.join(dataDir, 'go2rtc.yaml');
     const writtenYaml = await fs.readFile(expectedYamlPath, 'utf8');
     expect(writtenYaml).toContain('127.0.0.1:1984');
+    expect(writtenYaml).toContain('127.0.0.1:8554');
     expect(writtenYaml).toContain('192.168.1.100:8555');
+    expect(fetchFn).toHaveBeenCalledWith(
+      'http://127.0.0.1:1984/api',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(spawnFn).toHaveBeenCalledWith(
       '/usr/local/bin/go2rtc',
       ['-config', expectedYamlPath],
@@ -358,5 +429,145 @@ describe('Go2RtcManager', () => {
     await expect(manager.deleteStream('cambot')).rejects.toThrow(/500/);
     await expect(manager.setStreamSources('cambot', ['exec:v'])).rejects.toThrow(/503/);
     await expect(manager.getStreamStats('cambot')).rejects.toThrow(/502/);
+  });
+
+  it('handles stop() during in-flight start() cleanly leaving running === false', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cambot-go2rtc-race-'));
+    tempDirs.push(dataDir);
+
+    const cfg = loadConfig({ DATA_DIR: dataDir, GO2RTC_PORT: '1984' });
+    const proc = createFakeChildProcess();
+    const spawnFn = vi.fn().mockReturnValue(proc);
+
+    let resolveProbe!: (res: Response) => void;
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+
+    const manager = new Go2RtcManager(cfg, {
+      fetchFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const startPromise = manager.start();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+
+    const stopPromise = manager.stop();
+    // Simulate ready probe resolving right as stop() was called
+    resolveProbe(new Response('{}', { status: 200 }));
+
+    await stopPromise;
+    await expect(startPromise).resolves.toBeUndefined();
+    expect(manager.isRunning()).toBe(false);
+    expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+  });
+
+  it('retries failed restart attempts with bounded exponential backoff (2s -> 5s -> 15s -> 30s)', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cambot-go2rtc-backoff-'));
+    tempDirs.push(dataDir);
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+    });
+
+    const yieldUntil = async (predicate: () => boolean) => {
+      for (let i = 0; i < 200 && !predicate(); i += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      if (!predicate()) {
+        throw new Error('Timed out waiting for async condition');
+      }
+    };
+
+    const cfg = loadConfig({ DATA_DIR: dataDir, GO2RTC_PORT: '1984' });
+    const procs = Array.from({ length: 6 }, () => createFakeChildProcess());
+    const spawnFn = vi.fn();
+    for (const p of procs) {
+      spawnFn.mockReturnValueOnce(p);
+    }
+
+    let probeCall = 0;
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
+      probeCall += 1;
+      // Initial start (call 1) and final recovery (call 6) succeed; calls 2-5 fail via early child exit
+      if (probeCall === 1 || probeCall >= 6) {
+        return new Response('{}', { status: 200 });
+      }
+      const failedProc = procs[probeCall - 1];
+      failedProc.exitCode = 1;
+      failedProc.emit('exit', 1, null);
+      throw new Error('ECONNREFUSED');
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const manager = new Go2RtcManager(cfg, {
+      fetchFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const startPromise = manager.start();
+    await yieldUntil(() => fetchFn.mock.calls.length >= 1);
+    await startPromise;
+    expect(manager.isRunning()).toBe(true);
+
+    // Crash initial process -> schedules 1st restart at 2s
+    procs[0].emit('exit', 1, null);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(spawnFn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await yieldUntil(() => spawnFn.mock.calls.length === 2);
+    await yieldUntil(() =>
+      errorSpy.mock.calls.filter((c) => String(c[0]).includes('restart failed')).length === 1,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    expect(manager.isRunning()).toBe(true);
+
+    // 2nd attempt scheduled at 5s
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await yieldUntil(() => spawnFn.mock.calls.length === 3);
+    await yieldUntil(() =>
+      errorSpy.mock.calls.filter((c) => String(c[0]).includes('restart failed')).length === 2,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 3rd attempt scheduled at 15s
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(spawnFn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await yieldUntil(() => spawnFn.mock.calls.length === 4);
+    await yieldUntil(() =>
+      errorSpy.mock.calls.filter((c) => String(c[0]).includes('restart failed')).length === 3,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 4th attempt scheduled at 30s (cap)
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(spawnFn).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    await yieldUntil(() => spawnFn.mock.calls.length === 5);
+    await yieldUntil(() =>
+      errorSpy.mock.calls.filter((c) => String(c[0]).includes('restart failed')).length === 4,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 5th attempt stays capped at 30s and succeeds
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(spawnFn).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await yieldUntil(() => spawnFn.mock.calls.length === 6);
+    await yieldUntil(() => fetchFn.mock.calls.length >= 6);
+    await yieldUntil(() => vi.getTimerCount() === 0);
+    expect(manager.isRunning()).toBe(true);
+
+    errorSpy.mockRestore();
+    await manager.stop();
   });
 });

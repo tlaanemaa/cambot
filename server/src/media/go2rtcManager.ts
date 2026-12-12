@@ -109,8 +109,8 @@ function classifyReceiverMedia(
 }
 
 /**
- * Generates go2rtc YAML configuration with loopback API, WebRTC listener,
- * and optional static advertised candidate for LAN/VPN access.
+ * Generates go2rtc YAML configuration with loopback API, loopback RTSP,
+ * WebRTC listener, and optional static advertised candidate for LAN/VPN access.
  */
 export function buildGo2RtcConfig(
   config: Pick<AppConfig, 'go2rtcPort' | 'webrtcPort' | 'hostIp'>,
@@ -118,6 +118,9 @@ export function buildGo2RtcConfig(
   const lines = [
     'api:',
     `  listen: ${JSON.stringify(`127.0.0.1:${config.go2rtcPort}`)}`,
+    '',
+    'rtsp:',
+    '  listen: "127.0.0.1:8554"',
     '',
     'webrtc:',
     `  listen: ${JSON.stringify(`:${config.webrtcPort}`)}`,
@@ -131,6 +134,17 @@ export function buildGo2RtcConfig(
 
   lines.push('');
   return lines.join('\n');
+}
+
+function isSelfTranscodeProducer(
+  producer: Record<string, unknown>,
+  streamName: string,
+): boolean {
+  const url = typeof producer.url === 'string' ? producer.url.trim() : '';
+  if (!url) {
+    return false;
+  }
+  return url.startsWith(`ffmpeg:${streamName}#`) || url.includes('#video=mjpeg');
 }
 
 /**
@@ -169,12 +183,17 @@ export function parseGo2RtcStreamStats(
 
   let videoBytes = 0;
   let audioBytes = 0;
+  let producerCount = 0;
 
   for (const rawProducer of producers) {
     if (!rawProducer || typeof rawProducer !== 'object') {
       continue;
     }
     const producer = rawProducer as Record<string, unknown>;
+    if (isSelfTranscodeProducer(producer, streamName)) {
+      continue;
+    }
+    producerCount += 1;
     const receivers = producer.receivers;
 
     if (Array.isArray(receivers) && receivers.length > 0) {
@@ -212,10 +231,10 @@ export function parseGo2RtcStreamStats(
   }
 
   return {
-    active: true,
+    active: producerCount > 0,
     videoBytes,
     audioBytes,
-    producerCount: producers.length,
+    producerCount,
   };
 }
 
@@ -250,6 +269,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const RESTART_BACKOFF_MULTIPLIERS = [1, 2.5, 7.5, 15] as const;
+const MAX_RESTART_DELAY_MS = 30_000;
+const STREAM_CONTROL_TIMEOUT_MS = 5_000;
+const SNAPSHOT_TIMEOUT_MS = 8_000;
+const READY_PROBE_TIMEOUT_MS = 2_000;
+
 /**
  * Supervises the local `go2rtc` process and exposes typed stream/snapshot REST operations.
  */
@@ -266,7 +291,9 @@ export class Go2RtcManager {
   private running = false;
   private stopping = false;
   private startPromise: Promise<void> | null = null;
+  private restartPromise: Promise<void> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private restartBackoffIndex = 0;
 
   constructor(config: AppConfig, deps: Go2RtcManagerDeps = {}) {
     this.config = config;
@@ -282,6 +309,10 @@ export class Go2RtcManager {
     return `http://127.0.0.1:${this.config.go2rtcPort}`;
   }
 
+  isRunning(): boolean {
+    return this.running;
+  }
+
   async start(): Promise<void> {
     if (this.running) {
       return;
@@ -291,9 +322,19 @@ export class Go2RtcManager {
     }
 
     this.stopping = false;
+    this.restartBackoffIndex = 0;
     this.startPromise = this.launchAndWaitReady();
     try {
       await this.startPromise;
+      if (this.stopping) {
+        const lingeringChild = this.child;
+        if (lingeringChild) {
+          this.child = null;
+          await this.terminateChild(lingeringChild);
+        }
+        this.running = false;
+        return;
+      }
       this.running = true;
     } finally {
       this.startPromise = null;
@@ -310,12 +351,32 @@ export class Go2RtcManager {
     }
 
     const activeChild = this.child;
-    if (!activeChild) {
-      return;
+    if (activeChild) {
+      this.child = null;
+      await this.terminateChild(activeChild);
     }
 
-    this.child = null;
-    await this.terminateChild(activeChild);
+    if (this.startPromise) {
+      try {
+        await this.startPromise;
+      } catch {
+        // Ignore startup errors when stopping
+      }
+    }
+
+    if (this.restartPromise) {
+      try {
+        await this.restartPromise;
+      } catch {
+        // Ignore restart errors when stopping
+      }
+    }
+
+    const leftoverChild = this.child;
+    if (leftoverChild) {
+      this.child = null;
+      await this.terminateChild(leftoverChild);
+    }
   }
 
   async setStreamSources(streamName: string, sources: string[]): Promise<void> {
@@ -332,7 +393,10 @@ export class Go2RtcManager {
     }
 
     const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
-    const res = await this.fetchFn(url, { method: 'PUT' });
+    const res = await this.fetchFn(url, {
+      method: 'PUT',
+      signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
+    });
     if (!res.ok) {
       throw new Error(`Failed to register go2rtc stream "${streamName}": HTTP ${res.status}`);
     }
@@ -341,14 +405,19 @@ export class Go2RtcManager {
   async deleteStream(streamName: string): Promise<void> {
     const params = new URLSearchParams({ src: streamName });
     const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
-    const res = await this.fetchFn(url, { method: 'DELETE' });
+    const res = await this.fetchFn(url, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
+    });
     if (!res.ok && res.status !== 404) {
       throw new Error(`Failed to delete go2rtc stream "${streamName}": HTTP ${res.status}`);
     }
   }
 
   async getStreamStats(streamName: string): Promise<StreamStats> {
-    const res = await this.fetchFn(`${this.getBaseUrl()}/api/streams`);
+    const res = await this.fetchFn(`${this.getBaseUrl()}/api/streams`, {
+      signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
+    });
     if (!res.ok) {
       throw new Error(`Failed to read go2rtc streams: HTTP ${res.status}`);
     }
@@ -359,7 +428,9 @@ export class Go2RtcManager {
   async grabSnapshotJpeg(streamName: string): Promise<Buffer> {
     const params = new URLSearchParams({ src: streamName });
     const url = `${this.getBaseUrl()}/api/frame.jpeg?${params.toString()}`;
-    const res = await this.fetchFn(url);
+    const res = await this.fetchFn(url, {
+      signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
+    });
     if (!res.ok) {
       throw new Error(`Failed to grab snapshot from go2rtc: HTTP ${res.status}`);
     }
@@ -413,7 +484,7 @@ export class Go2RtcManager {
 
       if (this.running && !this.stopping) {
         console.error(
-          `[go2rtc] exited unexpectedly (code=${String(code)}, signal=${String(signal)}), scheduling restart in ${this.restartDelayMs}ms`,
+          `[go2rtc] exited unexpectedly (code=${String(code)}, signal=${String(signal)}), scheduling restart in ${this.getRestartDelayMs()}ms`,
         );
         this.scheduleRestart();
       }
@@ -422,7 +493,9 @@ export class Go2RtcManager {
     const deadline = Date.now() + this.readyTimeoutMs;
     while (!this.stopping && !earlyFailure) {
       try {
-        const res = await this.fetchFn(`${this.getBaseUrl()}/api`);
+        const res = await this.fetchFn(`${this.getBaseUrl()}/api`, {
+          signal: AbortSignal.timeout(READY_PROBE_TIMEOUT_MS),
+        });
         if (res.ok) {
           ready = true;
           return;
@@ -431,7 +504,7 @@ export class Go2RtcManager {
         // Not listening yet; keep polling until deadline
       }
 
-      if (Date.now() >= deadline) {
+      if (this.stopping || earlyFailure || Date.now() >= deadline) {
         break;
       }
 
@@ -452,23 +525,58 @@ export class Go2RtcManager {
     throw new Error(`go2rtc failed to become ready within ${this.readyTimeoutMs}ms`);
   }
 
+  private getRestartDelayMs(): number {
+    const idx = Math.min(
+      this.restartBackoffIndex,
+      RESTART_BACKOFF_MULTIPLIERS.length - 1,
+    );
+    const delay = Math.round(
+      this.restartDelayMs * RESTART_BACKOFF_MULTIPLIERS[idx],
+    );
+    return Math.min(MAX_RESTART_DELAY_MS, delay);
+  }
+
   private scheduleRestart(): void {
     if (this.restartTimer || !this.running || this.stopping) {
       return;
     }
 
+    const delayMs = this.getRestartDelayMs();
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (!this.running || this.stopping || this.child) {
+      if (
+        !this.running ||
+        this.stopping ||
+        this.child ||
+        this.startPromise ||
+        this.restartPromise
+      ) {
         return;
       }
 
-      void this.launchAndWaitReady().catch((err: unknown) => {
-        this.running = false;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[go2rtc] restart failed: ${msg}`);
-      });
-    }, this.restartDelayMs);
+      const attempt = this.launchAndWaitReady()
+        .then(() => {
+          this.restartBackoffIndex = 0;
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[go2rtc] restart failed: ${msg}`);
+          if (this.running && !this.stopping) {
+            this.restartBackoffIndex = Math.min(
+              this.restartBackoffIndex + 1,
+              RESTART_BACKOFF_MULTIPLIERS.length - 1,
+            );
+            this.scheduleRestart();
+          }
+        })
+        .finally(() => {
+          if (this.restartPromise === attempt) {
+            this.restartPromise = null;
+          }
+        });
+
+      this.restartPromise = attempt;
+    }, delayMs);
   }
 
   private async terminateChild(child: ChildProcess): Promise<void> {

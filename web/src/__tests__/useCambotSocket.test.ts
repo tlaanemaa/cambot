@@ -532,4 +532,92 @@ describe('useCambotSocket', () => {
     });
     unmount();
   });
+
+  it('wakes idle tracker on PIN unlock after sitting idle and returns boolean from setControl', async () => {
+    vi.useFakeTimers();
+
+    const fetchMock = vi
+      .fn()
+      // 1. getAuthStatus -> authRequired
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ authRequired: true, authenticated: false }),
+      })
+      // 2. loginPin -> success
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, authRequired: true, authenticated: true }),
+      })
+      // 3. setControl -> success
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          controls: [{ ...sampleControls[0], value: 180 }],
+        }),
+      })
+      // 4. setControl -> 400 error
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        statusText: 'Bad Request',
+        json: async () => ({ error: 'Control out of range' }),
+      });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result, unmount } = renderHook(() => useCambotSocket());
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.authRequired).toBe(true);
+
+    // Sit idle on <PinGate> past default 30-minute timeout
+    act(() => {
+      vi.advanceTimersByTime(30 * MIN_MS);
+    });
+    expect(result.current.isViewerIdle).toBe(true);
+
+    // Unlock with PIN: must clear isViewerIdle and connect WS with hello active: true
+    let loggedIn = false;
+    await act(async () => {
+      loggedIn = await result.current.actions.loginPin('1234');
+    });
+    expect(loggedIn).toBe(true);
+    expect(result.current.isViewerIdle).toBe(false);
+    expect(result.current.authRequired).toBe(false);
+    expect(MockWebSocket.instances).toHaveLength(1);
+
+    const ws = MockWebSocket.instances[0];
+    act(() => {
+      ws.simulateOpen();
+    });
+    expect(JSON.parse(ws.sent[0])).toEqual({
+      type: 'hello',
+      visible: true,
+      active: true,
+    });
+
+    // setControl returns true on success and false (with lastError) on failure
+    let okResult = false;
+    await act(async () => {
+      okResult = await result.current.actions.setControl('brightness', 180);
+    });
+    expect(okResult).toBe(true);
+    expect(result.current.controls[0].value).toBe(180);
+    expect(result.current.lastError).toBeNull();
+
+    let failResult = true;
+    await act(async () => {
+      failResult = await result.current.actions.setControl('brightness', 999);
+    });
+    expect(failResult).toBe(false);
+    expect(result.current.lastError).toBe('Control out of range');
+
+    unmount();
+  });
 });

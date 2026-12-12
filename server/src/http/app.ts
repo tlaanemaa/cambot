@@ -230,6 +230,17 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
   const pinAuth = createPinAuth(config.accessPin);
 
   const proxy = httpProxy.createProxyServer({ ws: true });
+  const pendingUpgradeSockets = new WeakSet<Duplex>();
+
+  proxy.on('proxyReqWs', (proxyReq, _req, socket) => {
+    proxyReq.once('upgrade', () => {
+      pendingUpgradeSockets.delete(socket);
+    });
+    proxyReq.once('response', () => {
+      pendingUpgradeSockets.delete(socket);
+    });
+  });
+
   proxy.on('error', (err, _req, resOrSocket) => {
     if (isServerResponse(resOrSocket)) {
       if (!resOrSocket.headersSent) {
@@ -247,7 +258,12 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
     }
 
     if (isDuplexSocket(resOrSocket)) {
-      rejectUpgrade(resOrSocket, 502, 'Bad Gateway');
+      if (pendingUpgradeSockets.has(resOrSocket)) {
+        pendingUpgradeSockets.delete(resOrSocket);
+        rejectUpgrade(resOrSocket, 502, 'Bad Gateway');
+      } else {
+        resOrSocket.destroy();
+      }
     }
   });
 
@@ -477,8 +493,10 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
         return;
       }
       activeProxySockets.add(socket);
+      pendingUpgradeSockets.add(socket);
       socket.once('close', () => {
         activeProxySockets.delete(socket);
+        pendingUpgradeSockets.delete(socket);
       });
       req.url = rewriteStreamProxyUrl(req.url ?? '/api/stream');
       proxy.ws(req, socket, head, { target: go2rtc.getBaseUrl() });

@@ -179,6 +179,7 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
     expect(statuses.some((s) => s.state === 'waking')).toBe(true);
     expect(statuses.at(-1)?.state).toBe('live');
@@ -367,6 +368,7 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video crisp',
       'exec:ffmpeg -audio hw:1,0',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     await controller.shutdown();
@@ -414,6 +416,7 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 2 (10s): retry 2
@@ -423,6 +426,7 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 3 (15s): drops audio source and keeps video live
@@ -432,6 +436,7 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledTimes(4);
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 4 (20s): remains stable video-only without re-registering or USB recovery
@@ -458,6 +463,7 @@ describe('CameraController', () => {
     expect(controller.getStatus().audioStatus).toBe('unavailable');
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     await controller.shutdown();
@@ -722,6 +728,7 @@ describe('CameraController', () => {
     expect(controller.getStatus().audioStatus).toBe('unavailable');
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
+      'ffmpeg:cambot#video=mjpeg',
     ]);
     expect(pollIndex).toBe(4);
     expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
@@ -876,6 +883,132 @@ describe('CameraController', () => {
     expect(controller.getStatus().state).toBe('live');
     expect(adapter.prepareSession).toHaveBeenCalledTimes(3);
     expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+
+    await controller.shutdown();
+  });
+
+  it('skips stall recovery during the 20s sleep grace window and sleeps or resumes cleanly', async () => {
+    const go2rtc = createMockGo2Rtc();
+    let statsFrozen = false;
+    let videoBytes = 1_000;
+    let audioBytes = 500;
+
+    go2rtc.getStreamStats.mockImplementation(async () => {
+      if (statsFrozen) {
+        return { active: false, videoBytes: 0, audioBytes: 0, producerCount: 0 };
+      }
+      videoBytes += 2_000;
+      audioBytes += 500;
+      return { active: true, videoBytes, audioBytes, producerCount: 2 };
+    });
+
+    const adapter = createMockAdapter();
+    const controller = new CameraController({ config, stateStore, go2rtc, adapter });
+    await controller.init();
+
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    // Initial poll succeeds at 5s
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(controller.getStatus().state).toBe('live');
+
+    // Last viewer leaves: go2rtc stops exec: producers -> stats freeze/inactive
+    statsFrozen = true;
+    controller.onActiveViewersChanged(0, 0);
+
+    // Advance 18s (past videoStallMs 12s, before sleepGraceSeconds 20s)
+    await vi.advanceTimersByTimeAsync(18_000);
+    await flushMicrotasks();
+
+    expect(controller.getStatus().state).toBe('live');
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+    expect(adapter.prepareSession).toHaveBeenCalledTimes(1);
+    expect(go2rtc.deleteStream).not.toHaveBeenCalled();
+
+    // At 20s total grace elapsed, camera sleeps cleanly
+    await vi.advanceTimersByTimeAsync(2_000);
+    await flushMicrotasks();
+
+    expect(controller.getStatus().state).toBe('sleeping');
+    expect(go2rtc.deleteStream).toHaveBeenCalledWith('cambot');
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+
+    // Wake again, leave -> return at 18s cancels sleep cleanly with fresh stall window
+    statsFrozen = false;
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    statsFrozen = true;
+    controller.onActiveViewersChanged(0, 0);
+
+    await vi.advanceTimersByTimeAsync(18_000);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    // Viewer returns at 18s while producer is still warming up (0 bytes on first poll, then restarts at lower byte count)
+    controller.onActiveViewersChanged(1, 1);
+    await vi.advanceTimersByTimeAsync(2_000); // t=20s (2s after return < 12s stall)
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    // Producer restarts with fresh lower byte counters
+    go2rtc.getStreamStats.mockImplementation(async () => {
+      videoBytes = 800;
+      audioBytes = 200;
+      return { active: true, videoBytes, audioBytes, producerCount: 2 };
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushMicrotasks();
+
+    expect(controller.getStatus().state).toBe('live');
+    expect(controller.getStatus().audioStatus).toBe('active');
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+    expect(adapter.prepareSession).toHaveBeenCalledTimes(2);
+
+    await controller.shutdown();
+  });
+
+  it('yields cleanly inside runRecoveryLadder if last viewer leaves before USB reset', async () => {
+    const go2rtc = createMockGo2Rtc();
+    go2rtc.getStreamStats.mockResolvedValue({
+      active: true,
+      videoBytes: 0,
+      audioBytes: 0,
+      producerCount: 1,
+    });
+
+    const adapter = createMockAdapter();
+    const controller = new CameraController({ config, stateStore, go2rtc, adapter });
+    await controller.init();
+
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    // Stall at 15s triggers recovery; pause Tier 1 prepareSession and disconnect last viewer mid-step
+    let resolveRecoveryStart!: (session: CameraSessionInfo | null) => void;
+    adapter.prepareSession.mockImplementationOnce(
+      () =>
+        new Promise<CameraSessionInfo | null>((resolve) => {
+          resolveRecoveryStart = resolve;
+        }),
+    );
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks(2);
+    expect(controller.getStatus().state).toBe('recovering');
+
+    controller.onActiveViewersChanged(0, 0);
+    resolveRecoveryStart(null);
+    await flushMicrotasks(8);
+
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+    expect(adapter.powerCycleUsbHub).not.toHaveBeenCalled();
+    expect(controller.getStatus().state).toBe('sleeping');
 
     await controller.shutdown();
   });

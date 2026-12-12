@@ -369,9 +369,7 @@ export default function App(): ReactElement {
           onSelectPreset={(preset) => {
             void actions.setPreset(preset);
           }}
-          onChangeControl={(id, value) => {
-            void actions.setControl(id, value);
-          }}
+          onChangeControl={(id, value) => actions.setControl(id, value)}
           onResetDefaults={() => {
             void actions.resetControls();
           }}

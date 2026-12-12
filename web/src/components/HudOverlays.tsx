@@ -161,6 +161,9 @@ export function HudOverlays(props: HudOverlaysProps): ReactElement {
   const visibilityClass = hidden
     ? 'opacity-0 pointer-events-none'
     : 'opacity-100';
+  const topPillVisibilityClass = hidden
+    ? 'opacity-0 pointer-events-none'
+    : 'opacity-100 pointer-events-auto';
   const glassPill =
     'border border-white/10 bg-slate-950/75 text-slate-100 shadow-lg backdrop-blur-md transition-opacity duration-300';
 
@@ -173,38 +176,43 @@ export function HudOverlays(props: HudOverlaysProps): ReactElement {
   return (
     <>
       <div
-        data-testid="hud-top-left"
-        className={`absolute top-2.5 left-2.5 sm:top-3.5 sm:left-3.5 z-20 flex items-center gap-2 rounded-full px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] ${glassPill} ${visibilityClass}`}
+        data-testid="hud-top-bar"
+        className="pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex flex-wrap items-start justify-between gap-2 sm:inset-x-3.5 sm:top-3.5"
       >
-        <span className={`h-2 w-2 shrink-0 rounded-full ${topLeft.dotClass}`} />
-        <span className="font-semibold tracking-wide text-slate-50">
-          {topLeft.label}
-        </span>
-        {topLeft.metrics ? (
-          <>
-            <span className="text-white/25">|</span>
-            <span className="text-slate-200">{topLeft.metrics}</span>
-          </>
-        ) : null}
-      </div>
+        <div
+          data-testid="hud-top-left"
+          className={`flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-full px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] ${glassPill} ${topPillVisibilityClass}`}
+        >
+          <span className={`h-2 w-2 shrink-0 rounded-full ${topLeft.dotClass}`} />
+          <span className="font-semibold tracking-wide text-slate-50">
+            {topLeft.label}
+          </span>
+          {topLeft.metrics ? (
+            <>
+              <span className="text-white/25">|</span>
+              <span className="text-slate-200">{topLeft.metrics}</span>
+            </>
+          ) : null}
+        </div>
 
-      <div
-        data-testid="hud-top-right"
-        className={`absolute top-2.5 right-2.5 sm:top-3.5 sm:right-3.5 z-20 flex items-center gap-2 rounded-full px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] text-slate-300 ${glassPill} ${visibilityClass}`}
-      >
-        <span>{`${status?.activeViewers ?? 0} watching`}</span>
-        {telemetryText ? (
-          <>
-            <span className="text-white/25">·</span>
-            <span>{telemetryText}</span>
-          </>
-        ) : null}
-        {!connected ? (
-          <>
-            <span className="text-white/25">·</span>
-            <span className="text-amber-400">Reconnecting</span>
-          </>
-        ) : null}
+        <div
+          data-testid="hud-top-right"
+          className={`flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-full px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] text-slate-300 ${glassPill} ${topPillVisibilityClass}`}
+        >
+          <span>{`${status?.activeViewers ?? 0} watching`}</span>
+          {telemetryText ? (
+            <>
+              <span className="text-white/25">·</span>
+              <span>{telemetryText}</span>
+            </>
+          ) : null}
+          {!connected ? (
+            <>
+              <span className="text-white/25">·</span>
+              <span className="text-amber-400">Reconnecting</span>
+            </>
+          ) : null}
+        </div>
       </div>
 
       <div

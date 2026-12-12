@@ -522,11 +522,32 @@ function closeSocketSafely(ws: WebSocket): void {
   }
 }
 
+function extractVideoSdpMid(
+  answerSdp: string,
+  pc: RTCPeerConnection,
+): string | null {
+  const match = /^a=mid:([^\r\n]+)/m.exec(answerSdp);
+  if (match?.[1]) {
+    const mid = match[1].trim();
+    if (mid.length > 0) {
+      return mid;
+    }
+  }
+  const transceiverMid =
+    typeof pc.getTransceivers === 'function'
+      ? pc.getTransceivers()[0]?.mid
+      : null;
+  return transceiverMid && transceiverMid.length > 0 ? transceiverMid : null;
+}
+
 function startWebRtcAttempt(
   video: HTMLVideoElement,
   handlers: AttemptHandlers,
 ): () => void {
   let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let remoteDescriptionSet = false;
+  let answerSdp = '';
+  const pendingCandidates: string[] = [];
   const pc = new RTCPeerConnection({ iceServers: [] });
   const ws = new WebSocket(streamWsUrl());
   const remoteStream = new MediaStream();
@@ -540,6 +561,7 @@ function startWebRtcAttempt(
         clearTimeout(disconnectTimer);
         disconnectTimer = null;
       }
+      pendingCandidates.length = 0;
       pc.ontrack = null;
       pc.onicecandidate = null;
       pc.onconnectionstatechange = null;
@@ -639,6 +661,22 @@ function startWebRtcAttempt(
     }
   };
 
+  const addIceCandidateSafe = async (candidate: string): Promise<void> => {
+    if (lifecycle.isCleaned()) {
+      return;
+    }
+    const sdpMid = extractVideoSdpMid(answerSdp, pc);
+    const candidateInit: RTCIceCandidateInit =
+      sdpMid !== null
+        ? { candidate, sdpMid }
+        : { candidate, sdpMLineIndex: 0 };
+    try {
+      await pc.addIceCandidate(candidateInit);
+    } catch {
+      // Ignore late or incompatible ICE candidate.
+    }
+  };
+
   ws.onmessage = async (event) => {
     if (lifecycle.isCleaned() || typeof event.data !== 'string') {
       return;
@@ -652,7 +690,19 @@ function startWebRtcAttempt(
 
     if (msg.type === 'webrtc/answer' && typeof msg.value === 'string') {
       try {
+        answerSdp = msg.value;
         await pc.setRemoteDescription({ type: 'answer', sdp: msg.value });
+        if (lifecycle.isCleaned()) {
+          return;
+        }
+        remoteDescriptionSet = true;
+        const buffered = pendingCandidates.splice(0);
+        for (const candidate of buffered) {
+          if (lifecycle.isCleaned()) {
+            return;
+          }
+          await addIceCandidateSafe(candidate);
+        }
       } catch {
         lifecycle.fail();
       }
@@ -660,11 +710,11 @@ function startWebRtcAttempt(
     }
 
     if (msg.type === 'webrtc/candidate' && typeof msg.value === 'string' && msg.value) {
-      try {
-        await pc.addIceCandidate({ candidate: msg.value, sdpMid: '0' });
-      } catch {
-        // Ignore late or incompatible ICE candidate.
+      if (!remoteDescriptionSet) {
+        pendingCandidates.push(msg.value);
+        return;
       }
+      await addIceCandidateSafe(msg.value);
       return;
     }
 

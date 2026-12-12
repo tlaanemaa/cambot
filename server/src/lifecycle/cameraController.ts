@@ -235,7 +235,15 @@ export class CameraController extends EventEmitter {
     }
 
     if (nextActive > 0) {
+      const hadSleepTimer = this.sleepTimer !== null;
       this.clearSleepTimer();
+      if (hadSleepTimer || (prevActive === 0 && this.state === 'live')) {
+        const now = Date.now();
+        this.lastVideoProgressAt = now;
+        this.lastAudioProgressAt = now;
+        this.videoResetPending = true;
+        this.audioResetPending = true;
+      }
       if (countsChanged) {
         this.emitStatus();
       }
@@ -596,9 +604,10 @@ export class CameraController extends EventEmitter {
       this.setState('waking', 'Starting video stream…');
     }
 
-    const sources = session.audioSource
-      ? [session.videoSource, session.audioSource]
-      : [session.videoSource];
+    const sources = this.buildStreamSources(
+      session.videoSource,
+      session.audioSource,
+    );
 
     try {
       await this.go2rtc.setStreamSources(this.streamName, sources);
@@ -734,8 +743,23 @@ export class CameraController extends EventEmitter {
     }, this.timers.watchdogPollMs);
   }
 
+  private buildStreamSources(
+    videoSource: string,
+    audioSource: string | null,
+  ): string[] {
+    const mjpegSource = `ffmpeg:${this.streamName}#video=mjpeg`;
+    return audioSource
+      ? [videoSource, audioSource, mjpegSource]
+      : [videoSource, mjpegSource];
+  }
+
   private async onWatchdogTick(): Promise<void> {
     if (this.isShutdown || this.cameraOff || this.state !== 'live' || !this.session) {
+      return;
+    }
+
+    if (this.activeViewers === 0 || this.sleepTimer !== null) {
+      this.scheduleWatchdogPoll();
       return;
     }
 
@@ -759,6 +783,11 @@ export class CameraController extends EventEmitter {
       tickToken !== this.opGeneration ||
       !this.session
     ) {
+      return;
+    }
+
+    if (this.activeViewers === 0 || this.sleepTimer !== null) {
+      this.scheduleWatchdogPoll();
       return;
     }
 
@@ -837,10 +866,13 @@ export class CameraController extends EventEmitter {
         this.videoResetPending = true;
         this.lastAudioProgressAt = now;
         try {
-          await this.go2rtc.setStreamSources(this.streamName, [
-            this.session.videoSource,
-            this.session.audioSource,
-          ]);
+          await this.go2rtc.setStreamSources(
+            this.streamName,
+            this.buildStreamSources(
+              this.session.videoSource,
+              this.session.audioSource,
+            ),
+          );
         } catch {
           // Audio failures never restart video or trigger USB recovery
         }
@@ -853,14 +885,31 @@ export class CameraController extends EventEmitter {
       this.audioResetPending = false;
       this.videoResetPending = true;
       try {
-        await this.go2rtc.setStreamSources(this.streamName, [
-          this.session.videoSource,
-        ]);
+        await this.go2rtc.setStreamSources(
+          this.streamName,
+          this.buildStreamSources(this.session.videoSource, null),
+        );
       } catch {
         // Ignore transient go2rtc failure; keep video state live
       }
       this.emitStatus();
     });
+  }
+
+  private async yieldRecoveryIfIdle(token: number): Promise<void> {
+    if (!this.isTokenActive(token)) {
+      return;
+    }
+    this.clearSleepTimer();
+    this.clearBackoffTimer();
+    await this.safeDeleteStream();
+    if (!this.isTokenActive(token)) {
+      return;
+    }
+    this.clearSessionState();
+    this.recoveryStage = 0;
+    this.backoffIndex = 0;
+    this.setState('sleeping', 'Camera sleeping');
   }
 
   private async runRecoveryLadder(
@@ -870,10 +919,17 @@ export class CameraController extends EventEmitter {
     if (!this.isTokenActive(token)) {
       return;
     }
+    if (!opts.manual && this.activeViewers === 0) {
+      return;
+    }
 
     this.stopWatchdog();
     await this.safeDeleteStream();
     if (!this.isTokenActive(token)) {
+      return;
+    }
+    if (!opts.manual && this.activeViewers === 0) {
+      await this.yieldRecoveryIfIdle(token);
       return;
     }
 
@@ -905,6 +961,10 @@ export class CameraController extends EventEmitter {
     for (const step of pipelineSteps) {
       if (this.recoveryStage > step.minStage) {
         continue;
+      }
+      if (!opts.manual && this.activeViewers === 0) {
+        await this.yieldRecoveryIfIdle(token);
+        return;
       }
       this.setState('recovering', step.detail);
       const res = await this.attemptStart(token, {
@@ -950,6 +1010,10 @@ export class CameraController extends EventEmitter {
     for (const tier of hardwareTiers) {
       if (!tier.enabled || this.recoveryStage > tier.maxStage) {
         continue;
+      }
+      if (!opts.manual && this.activeViewers === 0) {
+        await this.yieldRecoveryIfIdle(token);
+        return;
       }
       const outcome = await this.runHardwareResetTier(token, tier);
       if (outcome.recovered) {

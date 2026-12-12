@@ -79,6 +79,10 @@ class FakePeerConnection {
     this.transceivers.push({ kind, direction: init?.direction });
   }
 
+  getTransceivers(): Array<{ mid: string | null }> {
+    return this.transceivers.map(() => ({ mid: null }));
+  }
+
   async createOffer(): Promise<RTCSessionDescriptionInit> {
     return { type: 'offer', sdp: 'v=0\r\n' };
   }
@@ -241,5 +245,148 @@ describe('StreamPlayer transport runtime', () => {
     });
 
     expect(FakePeerConnection.instances).toHaveLength(1);
+  });
+
+  it('buffers early webrtc/candidate messages until setRemoteDescription resolves and extracts sdpMid from answer SDP', async () => {
+    window.RTCPeerConnection =
+      FakePeerConnection as unknown as typeof RTCPeerConnection;
+    window.MediaSource = undefined as unknown as typeof MediaSource;
+    globalThis.WebSocket = FakeStreamSocket as unknown as typeof WebSocket;
+    globalThis.MediaStream = class {} as unknown as typeof MediaStream;
+
+    render(
+      createElement(StreamPlayer, {
+        active: true,
+        muted: true,
+      }),
+    );
+
+    const pc = FakePeerConnection.instances[0];
+    const ws = FakeStreamSocket.instances[0];
+
+    let resolveRemoteDesc!: () => void;
+    vi.spyOn(pc, 'setRemoteDescription').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRemoteDesc = resolve;
+        }),
+    );
+    const addIceSpy = vi.spyOn(pc, 'addIceCandidate').mockResolvedValue(undefined);
+
+    ws.readyState = FakeStreamSocket.OPEN;
+    await act(async () => {
+      await ws.onopen?.();
+    });
+
+    // Candidate arrives before answer -> buffered
+    await act(async () => {
+      await ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/candidate',
+          value: 'candidate:early-pre-answer',
+        }),
+      } as MessageEvent);
+    });
+    expect(addIceSpy).not.toHaveBeenCalled();
+
+    // Answer arrives (setRemoteDescription stays pending)
+    let answerHandlingPromise!: Promise<void> | void;
+    act(() => {
+      answerHandlingPromise = ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/answer',
+          value: [
+            'v=0',
+            'm=video 9 UDP/TLS/RTP/SAVPF 96',
+            'a=mid:video0',
+            'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+            'a=mid:audio1',
+            '',
+          ].join('\r\n'),
+        }),
+      } as MessageEvent);
+    });
+
+    // Candidate arrives while setRemoteDescription is still pending -> still buffered
+    await act(async () => {
+      await ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/candidate',
+          value: 'candidate:while-srd-pending',
+        }),
+      } as MessageEvent);
+    });
+    expect(addIceSpy).not.toHaveBeenCalled();
+
+    // Resolve setRemoteDescription -> buffered candidates flush in order with sdpMid: 'video0'
+    await act(async () => {
+      resolveRemoteDesc();
+      await answerHandlingPromise;
+    });
+
+    expect(addIceSpy).toHaveBeenCalledTimes(2);
+    expect(addIceSpy).toHaveBeenNthCalledWith(1, {
+      candidate: 'candidate:early-pre-answer',
+      sdpMid: 'video0',
+    });
+    expect(addIceSpy).toHaveBeenNthCalledWith(2, {
+      candidate: 'candidate:while-srd-pending',
+      sdpMid: 'video0',
+    });
+
+    // Subsequent candidate after remoteDescriptionSet arrives directly
+    await act(async () => {
+      await ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/candidate',
+          value: 'candidate:after-srd',
+        }),
+      } as MessageEvent);
+    });
+    expect(addIceSpy).toHaveBeenNthCalledWith(3, {
+      candidate: 'candidate:after-srd',
+      sdpMid: 'video0',
+    });
+  });
+
+  it('falls back to sdpMLineIndex: 0 when answer SDP and transceiver have no sdpMid', async () => {
+    window.RTCPeerConnection =
+      FakePeerConnection as unknown as typeof RTCPeerConnection;
+    window.MediaSource = undefined as unknown as typeof MediaSource;
+    globalThis.WebSocket = FakeStreamSocket as unknown as typeof WebSocket;
+    globalThis.MediaStream = class {} as unknown as typeof MediaStream;
+
+    render(
+      createElement(StreamPlayer, {
+        active: true,
+        muted: true,
+      }),
+    );
+
+    const pc = FakePeerConnection.instances[0];
+    const ws = FakeStreamSocket.instances[0];
+    const addIceSpy = vi.spyOn(pc, 'addIceCandidate').mockResolvedValue(undefined);
+
+    ws.readyState = FakeStreamSocket.OPEN;
+    await act(async () => {
+      await ws.onopen?.();
+      await ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/answer',
+          value: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n',
+        }),
+      } as MessageEvent);
+      await ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'webrtc/candidate',
+          value: 'candidate:no-mid',
+        }),
+      } as MessageEvent);
+    });
+
+    expect(addIceSpy).toHaveBeenCalledWith({
+      candidate: 'candidate:no-mid',
+      sdpMLineIndex: 0,
+    });
   });
 });

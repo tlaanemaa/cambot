@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -45,12 +45,14 @@ interface StubGo2Rtc {
   httpRequests: string[];
   wsRequests: string[];
   videoBytes: number;
+  resetAllUpgradedSockets(): void;
   close(): Promise<void>;
 }
 
 async function startStubGo2Rtc(jpeg: Buffer): Promise<StubGo2Rtc> {
   const httpRequests: string[] = [];
   const wsRequests: string[] = [];
+  const upgradeSockets = new Set<net.Socket>();
   let videoBytes = 1024;
   let streamSources: string[] = [];
 
@@ -111,6 +113,11 @@ async function startStubGo2Rtc(jpeg: Buffer): Promise<StubGo2Rtc> {
   server.on('upgrade', (req, socket, head) => {
     const reqUrl = req.url ?? '/';
     wsRequests.push(reqUrl);
+    const tcpSocket = socket as net.Socket;
+    upgradeSockets.add(tcpSocket);
+    tcpSocket.once('close', () => {
+      upgradeSockets.delete(tcpSocket);
+    });
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('message', (data) => {
         ws.send(`echo:${data.toString()}`);
@@ -129,6 +136,11 @@ async function startStubGo2Rtc(jpeg: Buffer): Promise<StubGo2Rtc> {
     wsRequests,
     get videoBytes() {
       return videoBytes;
+    },
+    resetAllUpgradedSockets() {
+      for (const sock of upgradeSockets) {
+        sock.resetAndDestroy();
+      }
     },
     async close() {
       for (const client of wss.clients) {
@@ -811,12 +823,18 @@ describe('HTTP API, WebSocket Hub, Stream Proxy & PIN Gate', () => {
         .set('Cookie', cookiePair);
       expect(unknownApi.status).toBe(404);
 
-      // Closing upstream go2rtc causes proxy to return 502 cleanly without crashing
+      // Closing upstream go2rtc causes HTTP & pre-upgrade WS proxies to return 502 cleanly without crashing
       await stubGo2Rtc.close();
       const proxyErrRes = await request(mockHarness.app)
         .get('/api/stream/stream.mjpeg?src=cambot')
         .set('Cookie', cookiePair);
       expect(proxyErrRes.status).toBe(502);
+
+      await expect(
+        openWs(`ws://127.0.0.1:${mockHarness.port}/api/stream/ws?src=cambot`, {
+          headers: { Cookie: cookiePair },
+        }),
+      ).rejects.toThrow('HTTP 502');
     } finally {
       await mockHarness.teardown();
     }
@@ -858,6 +876,75 @@ describe('HTTP API, WebSocket Hub, Stream Proxy & PIN Gate', () => {
 
       await expect(h.close()).resolves.toBeUndefined();
       activeStreamWs.terminate();
+    } finally {
+      await h.teardown();
+    }
+  });
+
+  it('destroys post-upgrade stream WS socket cleanly on upstream error without writing raw HTTP 502 bytes', async () => {
+    const h = await createTestHarness();
+    try {
+      const rawClient = net.createConnection(h.port, '127.0.0.1');
+      await new Promise<void>((resolve, reject) => {
+        rawClient.once('connect', () => resolve());
+        rawClient.once('error', reject);
+      });
+
+      const chunks: Buffer[] = [];
+      let handshakeDone = false;
+      let resolveHandshake!: () => void;
+      const handshakePromise = new Promise<void>((resolve) => {
+        resolveHandshake = resolve;
+      });
+
+      let postUpgradeData = Buffer.alloc(0);
+      rawClient.on('data', (chunk: Buffer) => {
+        if (!handshakeDone) {
+          chunks.push(chunk);
+          const combined = Buffer.concat(chunks);
+          const headerEnd = combined.indexOf('\r\n\r\n');
+          if (headerEnd !== -1) {
+            handshakeDone = true;
+            expect(combined.subarray(0, headerEnd).toString('utf8')).toContain(
+              '101 Switching Protocols',
+            );
+            postUpgradeData = Buffer.concat([
+              postUpgradeData,
+              combined.subarray(headerEnd + 4),
+            ]);
+            resolveHandshake();
+          }
+        } else {
+          postUpgradeData = Buffer.concat([postUpgradeData, chunk]);
+        }
+      });
+      rawClient.on('error', () => undefined);
+
+      rawClient.write(
+        [
+          'GET /api/stream/ws?src=cambot HTTP/1.1',
+          `Host: 127.0.0.1:${h.port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version: 13',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+
+      await handshakePromise;
+
+      const closedPromise = new Promise<void>((resolve) => {
+        rawClient.once('close', () => resolve());
+      });
+
+      // Abruptly reset upstream socket after 101 upgrade -> triggers proxy.on('error')
+      stubGo2Rtc.resetAllUpgradedSockets();
+      await closedPromise;
+
+      expect(postUpgradeData.toString('utf8')).not.toContain('HTTP/1.1 502');
+      expect(postUpgradeData.length).toBe(0);
     } finally {
       await h.teardown();
     }

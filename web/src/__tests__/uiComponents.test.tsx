@@ -181,7 +181,7 @@ function makeSocketState(
     actions: {
       setCameraOff: vi.fn().mockResolvedValue(undefined),
       setPreset: vi.fn().mockResolvedValue(undefined),
-      setControl: vi.fn().mockResolvedValue(undefined),
+      setControl: vi.fn().mockResolvedValue(true),
       resetControls: vi.fn().mockResolvedValue(undefined),
       resetCamera: vi.fn().mockResolvedValue(undefined),
       captureSnapshot: vi.fn().mockResolvedValue(makeSnapshots()[0]),
@@ -553,6 +553,73 @@ describe('Cinema HUD UI Components', () => {
       expect(onSelectSnapshot).toHaveBeenCalledTimes(1);
       expect(onSelectSnapshot).toHaveBeenCalledWith(snaps[0]);
     });
+
+    it('reverts optimistic localValues back to server control values when onChangeControl returns false or rejects', async () => {
+      vi.useFakeTimers();
+      const onChangeControl = vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error('V4L2 error'));
+
+      render(
+        <SideDeck
+          activeTab="controls"
+          onTabChange={vi.fn()}
+          onClose={vi.fn()}
+          preset="balanced"
+          controls={makeControls()}
+          controlsSupported={true}
+          cameraState="live"
+          snapshots={[]}
+          onSelectPreset={vi.fn()}
+          onChangeControl={onChangeControl}
+          onResetDefaults={vi.fn()}
+          onResetCamera={vi.fn()}
+          onSelectSnapshot={vi.fn()}
+          onDeleteSnapshot={vi.fn()}
+        />,
+      );
+
+      const zoomSlider = screen.getByLabelText('Zoom Absolute') as HTMLInputElement;
+      const focusToggle = screen.getByLabelText(
+        'Focus Automatic Continuous',
+      ) as HTMLInputElement;
+      const freqSelect = screen.getByLabelText(
+        'Power Line Frequency',
+      ) as HTMLSelectElement;
+
+      expect(zoomSlider.value).toBe('140');
+      expect(focusToggle).toBeChecked();
+      expect(freqSelect.value).toBe('1');
+
+      // Slider optimistic update reverts after debounced onChangeControl resolves false
+      fireEvent.change(zoomSlider, { target: { value: '260' } });
+      expect(zoomSlider.value).toBe('260');
+
+      await act(async () => {
+        vi.advanceTimersByTime(120);
+        await Promise.resolve();
+      });
+      expect(onChangeControl).toHaveBeenCalledWith('zoom_absolute', 260);
+      expect(zoomSlider.value).toBe('140');
+
+      // Bool toggle reverts when onChangeControl resolves false
+      await act(async () => {
+        fireEvent.click(focusToggle);
+        await Promise.resolve();
+      });
+      expect(onChangeControl).toHaveBeenCalledWith('focus_automatic_continuous', 0);
+      expect(focusToggle).toBeChecked();
+
+      // Menu select reverts when onChangeControl rejects
+      await act(async () => {
+        fireEvent.change(freqSelect, { target: { value: '2' } });
+        await Promise.resolve();
+      });
+      expect(onChangeControl).toHaveBeenCalledWith('power_line_frequency', 2);
+      expect(freqSelect.value).toBe('1');
+    });
   });
 
   describe('SnapshotModal', () => {
@@ -658,6 +725,51 @@ describe('Cinema HUD UI Components', () => {
       const audioBtn = screen.getByRole('button', { name: /audio/i });
       expect(audioBtn).toBeDisabled();
       expect(audioBtn).toHaveAttribute('title', 'Audio N/A in MJPEG mode');
+    });
+
+    it('renders top-left and top-right HUD pills in a wrapping flex container to prevent overlap on narrow screens', () => {
+      render(
+        <HudOverlays
+          status={makeStatus({ activeViewers: 2 })}
+          telemetry={{
+            cpuPercent: 32,
+            cpuTempC: 51,
+            memUsedMb: 512,
+            memTotalMb: 2048,
+            hostUptimeSec: 100,
+            appUptimeSec: 50,
+          }}
+          transport="webrtc"
+          videoMetrics={{ width: 1280, height: 720, fps: 30 }}
+          isViewerIdle={false}
+          connected={false}
+          muted={true}
+          audioUnavailableReason={null}
+          capturing={false}
+          snapshotsCount={0}
+          activeTab={null}
+          isFullscreen={false}
+          hidden={false}
+          onToggleMute={vi.fn()}
+          onCaptureSnapshot={vi.fn()}
+          onToggleTab={vi.fn()}
+          onToggleCameraOff={vi.fn()}
+          onToggleFullscreen={vi.fn()}
+        />,
+      );
+
+      const topBar = screen.getByTestId('hud-top-bar');
+      const topLeft = screen.getByTestId('hud-top-left');
+      const topRight = screen.getByTestId('hud-top-right');
+
+      expect(topBar).toContainElement(topLeft);
+      expect(topBar).toContainElement(topRight);
+      expect(topBar).toHaveClass('flex', 'flex-wrap', 'justify-between', 'pointer-events-none');
+      expect(topLeft).not.toHaveClass('absolute');
+      expect(topRight).not.toHaveClass('absolute');
+      expect(topLeft).toHaveClass('pointer-events-auto');
+      expect(topRight).toHaveClass('pointer-events-auto');
+      expect(screen.getByText('Reconnecting')).toBeInTheDocument();
     });
   });
 

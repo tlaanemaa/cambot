@@ -24,7 +24,7 @@ export interface SideDeckProps {
   cameraOff?: boolean;
   snapshots: SnapshotRecord[];
   onSelectPreset: (preset: QualityPreset) => void;
-  onChangeControl: (id: string, value: number) => void;
+  onChangeControl: (id: string, value: number) => Promise<boolean> | boolean | void;
   onResetDefaults: () => void;
   onResetCamera: () => void;
   onSelectSnapshot: (snapshot: SnapshotRecord) => void;
@@ -80,6 +80,8 @@ export function SideDeck(props: SideDeckProps): ReactElement {
   const debounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
   );
+  const requestSeqRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
 
   // Drop cached local overrides once server updates arrive for controls not mid-drag.
   useEffect(() => {
@@ -96,8 +98,10 @@ export function SideDeck(props: SideDeckProps): ReactElement {
 
   // Clear pending debounce timers on unmount.
   useEffect(() => {
+    mountedRef.current = true;
     const timers = debounceTimersRef.current;
     return () => {
+      mountedRef.current = false;
       for (const timer of timers.values()) {
         clearTimeout(timer);
       }
@@ -112,7 +116,45 @@ export function SideDeck(props: SideDeckProps): ReactElement {
     debounceTimersRef.current.clear();
   };
 
+  const commitControlChange = async (
+    id: string,
+    value: number,
+  ): Promise<void> => {
+    const seq = (requestSeqRef.current.get(id) ?? 0) + 1;
+    requestSeqRef.current.set(id, seq);
+
+    let ok = true;
+    try {
+      const result = await onChangeControl(id, value);
+      if (result === false) {
+        ok = false;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!mountedRef.current) {
+      return;
+    }
+
+    if (
+      !ok &&
+      requestSeqRef.current.get(id) === seq &&
+      !debounceTimersRef.current.has(id)
+    ) {
+      setLocalValues((prev) => {
+        if (!Object.hasOwn(prev, id)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+  };
+
   const handleSliderChange = (id: string, value: number) => {
+    requestSeqRef.current.set(id, (requestSeqRef.current.get(id) ?? 0) + 1);
     setLocalValues((prev) => ({ ...prev, [id]: value }));
     const existing = debounceTimersRef.current.get(id);
     if (existing !== undefined) {
@@ -120,7 +162,7 @@ export function SideDeck(props: SideDeckProps): ReactElement {
     }
     const timer = setTimeout(() => {
       debounceTimersRef.current.delete(id);
-      onChangeControl(id, value);
+      void commitControlChange(id, value);
     }, SLIDER_DEBOUNCE_MS);
     debounceTimersRef.current.set(id, timer);
   };
@@ -132,11 +174,12 @@ export function SideDeck(props: SideDeckProps): ReactElement {
       debounceTimersRef.current.delete(id);
     }
     setLocalValues((prev) => ({ ...prev, [id]: value }));
-    onChangeControl(id, value);
+    void commitControlChange(id, value);
   };
 
   const handleResetDefaults = () => {
     clearPendingTimers();
+    requestSeqRef.current.clear();
     setLocalValues({});
     onResetDefaults();
   };

@@ -117,7 +117,7 @@ export function createIdleTracker(options: IdleTrackerOptions): IdleTracker {
 export interface CambotActions {
   setCameraOff(off: boolean): Promise<void>;
   setPreset(preset: QualityPreset): Promise<void>;
-  setControl(id: string, value: number): Promise<void>;
+  setControl(id: string, value: number): Promise<boolean>;
   resetControls(): Promise<void>;
   resetCamera(): Promise<void>;
   captureSnapshot(): Promise<SnapshotRecord>;
@@ -454,13 +454,15 @@ export function useCambotSocket(): CambotSocketState {
         }
       },
 
-      async setControl(id: string, value: number): Promise<void> {
+      async setControl(id: string, value: number): Promise<boolean> {
         setLastError(null);
         try {
           const next = await cambotApi.setControl(id, value);
           setControls(next);
+          return true;
         } catch (err) {
           handleApiError(err, 'Failed to update camera control');
+          return false;
         }
       },
 
@@ -511,6 +513,8 @@ export function useCambotSocket(): CambotSocketState {
         try {
           const ok = await cambotApi.loginPin(pin);
           if (ok) {
+            idleTrackerRef.current?.wake();
+            setIsViewerIdle(false);
             setAuthRequired(false);
             setAuthReady(true);
           }
