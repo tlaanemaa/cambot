@@ -1,0 +1,30 @@
+{
+  "name": "@cambot/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cambot/shared": "*",
+    "express": "^4.21.2",
+    "http-proxy": "^1.18.1",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/http-proxy": "^1.17.16",
+    "@types/node": "^22.14.0",
+    "@types/supertest": "^6.0.2",
+    "@types/ws": "^8.5.14",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

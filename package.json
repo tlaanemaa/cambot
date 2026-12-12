@@ -1,0 +1,16 @@
+{
+  "name": "cambot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=server",
+    "build": "npm run build --workspace=shared && npm run build --workspace=server",
+    "test": "npm run test --workspaces --if-present",
+    "setup:dev": "node scripts/setup-dev.mjs"
+  }
+}
