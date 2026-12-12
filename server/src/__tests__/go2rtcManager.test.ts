@@ -13,6 +13,16 @@ import {
   parseGo2RtcStreamStats,
 } from '../media/go2rtcManager.js';
 
+async function yieldUntil(predicate: () => boolean, maxRealMs = 2_000): Promise<void> {
+  const deadlineNs = process.hrtime.bigint() + BigInt(maxRealMs) * 1_000_000n;
+  while (!predicate() && process.hrtime.bigint() < deadlineNs) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  if (!predicate()) {
+    throw new Error('Timed out waiting for async condition');
+  }
+}
+
 function createFakeChildProcess() {
   const proc = new EventEmitter() as EventEmitter & {
     stdout: PassThrough;
@@ -381,15 +391,6 @@ describe('Go2RtcManager', () => {
       toFake: ['setTimeout', 'clearTimeout', 'Date'],
     });
 
-    const yieldUntil = async (predicate: () => boolean) => {
-      for (let i = 0; i < 200 && !predicate(); i += 1) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      if (!predicate()) {
-        throw new Error('Timed out waiting for async condition');
-      }
-    };
-
     const cfg = loadConfig({
       DATA_DIR: dataDir,
       GO2RTC_PATH: '/usr/local/bin/go2rtc',
@@ -532,15 +533,6 @@ describe('Go2RtcManager', () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'Date'],
     });
-
-    const yieldUntil = async (predicate: () => boolean) => {
-      for (let i = 0; i < 200 && !predicate(); i += 1) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      if (!predicate()) {
-        throw new Error('Timed out waiting for async condition');
-      }
-    };
 
     const cfg = loadConfig({ DATA_DIR: dataDir, GO2RTC_PORT: '1984' });
     const procs = Array.from({ length: 6 }, () => createFakeChildProcess());
