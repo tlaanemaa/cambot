@@ -15,7 +15,7 @@ Built for remotely checking in on home over a VPN (such as WireGuard or UniFi Te
 - **Auto-Discovered UVC Controls:** Queries `v4l2-ctl` dynamically at runtime so the UI only exposes controls your connected camera actually supports (zoom, pan, tilt, focus, exposure, brightness, white balance, etc.). Swapping in a different USB webcam works automatically, and per-camera adjustments + quality presets (`480p` / `720p` / `1080p`) persist across sleep/wake, USB resets, and host reboots.
 - **Instant Snapshots & Persistent Gallery:** One-click capture saves a timestamped JPEG to `/data/snapshots/`, pops up an instant preview with plain-HTTP download, and stores captures in a browsable gallery with delete and automatic count/size pruning.
 - **Unattended 3-Tier Recovery Watchdog:** Monitors live byte flow and automatically recovers from stalls or USB re-enumeration (`/dev/video0` → `/dev/video2`) by escalating through:
-  1. Capture pipeline restart (hardware `h264_v4l2m2m` → software `libx264` fallback)
+  1. Capture pipeline restart & re-discovery
   2. USB device reset (`usbreset` targeted to the camera node only)
   3. Optional USB hub power cycle (`uhubctl`, opt-in via `ALLOW_USB_POWER_CYCLE=true`)
 - **Manual Overrides & Optional PIN Gate:** Shared server-persisted **Camera Off** switch, manual **Reset Camera** action, and an optional `ACCESS_PIN` gate if you want to restrict LAN access.
@@ -91,7 +91,7 @@ Then open `http://<HOST_IP>:8080` from your local network or over your VPN.
 
 > **Why `network_mode: host` and `privileged: true`?**
 > - `network_mode: host` ensures WebRTC ICE candidates advertise your host's reachable LAN IP across routed VPN subnets (like WireGuard / UniFi Teleport) instead of an unreachable Docker bridge IP.
-> - `privileged: true` allows dynamic `/dev/video*` discovery after USB re-enumeration, Pi 4 hardware H.264 encoding (`/dev/video11`), USB audio (`/dev/snd`), CPU temperature telemetry (`/sys/class/thermal`), and USB reset / `uhubctl` recovery without brittle hardcoded device paths.
+> - `privileged: true` allows dynamic `/dev/video*` discovery after USB re-enumeration, USB audio (`/dev/snd`), CPU temperature telemetry (`/sys/class/thermal`), and USB reset / `uhubctl` recovery without brittle hardcoded device paths.
 > - **Warning on `ALLOW_USB_POWER_CYCLE`:** On Raspberry Pi 4B, the VL805 USB hub ports share ganged power. Only set `ALLOW_USB_POWER_CYCLE=true` when the webcam is the only USB device plugged in (not if you boot from a USB SSD).
 
 ---

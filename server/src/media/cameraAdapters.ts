@@ -121,7 +121,7 @@ export function buildLinuxVideoSource(params: {
   const gop = Math.max(1, Math.round(params.fps));
   const encoderArgs = params.useHardwareEncode
     ? `-c:v h264_v4l2m2m -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`
-    : `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`;
+    : `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -x264-params repeat-headers=1 -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`;
 
   return [
     `exec:${formatExecArg(params.ffmpegPath)}`,
@@ -163,7 +163,7 @@ export function buildWindowsVideoSource(params: {
     '-loglevel warning',
     `-f dshow -vcodec mjpeg -video_size ${params.width}x${params.height} -framerate ${params.fps} -i "video=${safeVideoName}"`,
     '-an',
-    `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`,
+    `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -x264-params repeat-headers=1 -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`,
     '-f rtsp {output}',
   ].join(' ');
 }
@@ -239,7 +239,9 @@ export class LinuxV4l2Adapter implements CameraAdapter {
 
     const mode = pickBestMode(modes, preset);
     const presetCfg = PRESET_CONFIGS[preset];
-    const useHardwareEncode = !(opts?.preferSoftwareEncode ?? false);
+    // Stock Debian FFmpeg's h264_v4l2m2m omits SDP sprop-parameter-sets and does not repeat
+    // SPS/PPS on keyframes over RTSP, breaking WebRTC/MSE/snapshots on Raspberry Pi 4B.
+    const useHardwareEncode = false;
 
     const videoSource = buildLinuxVideoSource({
       ffmpegPath: this.config.ffmpegPath,
@@ -672,7 +674,7 @@ export class MockCameraAdapter implements CameraAdapter {
             '-loglevel warning',
             `-re -f lavfi -i testsrc2=size=${presetCfg.width}x${presetCfg.height}:rate=${presetCfg.fps}`,
             '-an',
-            `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -b:v ${presetCfg.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`,
+            `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -x264-params repeat-headers=1 -b:v ${presetCfg.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`,
             '-f rtsp {output}',
           ].join(' ');
 

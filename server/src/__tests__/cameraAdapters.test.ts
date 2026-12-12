@@ -42,7 +42,9 @@ describe('FFmpeg source builders', () => {
       bitrateKbps: 2000,
       useHardwareEncode: false,
     });
-    expect(sw).toContain('-c:v libx264 -preset ultrafast -tune zerolatency');
+    expect(sw).toContain(
+      '-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -x264-params repeat-headers=1',
+    );
     expect(sw).not.toContain('h264_v4l2m2m');
     expect(sw).toContain('-f rtsp {output}');
   });
@@ -72,6 +74,7 @@ describe('FFmpeg source builders', () => {
     expect(video).toContain('-f dshow -vcodec mjpeg');
     expect(video).toContain('-i "video=Logitech Webcam C930e"');
     expect(video).toContain('-c:v libx264');
+    expect(video).toContain('-x264-params repeat-headers=1');
     expect(video).toContain('-f rtsp {output}');
 
     const audio = buildWindowsAudioSource({
@@ -106,7 +109,7 @@ describe('LinuxV4l2Adapter', () => {
     await expect(adapter.prepareSession('balanced')).resolves.toBeNull();
   });
 
-  it('returns audioSource: null when ALSA device is missing and switches to libx264 when preferSoftwareEncode is true', async () => {
+  it('returns audioSource: null when ALSA device is missing and defaults to libx264 with repeat-headers for stock Debian FFmpeg compatibility', async () => {
     const cfg = loadConfig({ CAMERA_MODE: 'linux' });
     const adapter = new LinuxV4l2Adapter(cfg, {
       discoverVideo: vi.fn().mockResolvedValue({
@@ -121,9 +124,9 @@ describe('LinuxV4l2Adapter', () => {
       ]),
     });
 
-    const hwSession = await adapter.prepareSession('balanced');
-    expect(hwSession).not.toBeNull();
-    expect(hwSession).toMatchObject({
+    const defaultSession = await adapter.prepareSession('balanced');
+    expect(defaultSession).not.toBeNull();
+    expect(defaultSession).toMatchObject({
       cameraKey: 'usb-logitech-c930e',
       cameraName: 'Logitech Webcam C930e',
       audioSource: null,
@@ -132,12 +135,15 @@ describe('LinuxV4l2Adapter', () => {
       bitrateKbps: 2000,
       controlsSupported: true,
     });
-    expect(hwSession?.videoSource).toContain('h264_v4l2m2m');
+    expect(defaultSession?.videoSource).toContain('libx264');
+    expect(defaultSession?.videoSource).toContain('-x264-params repeat-headers=1');
+    expect(defaultSession?.videoSource).not.toContain('h264_v4l2m2m');
 
     const swSession = await adapter.prepareSession('balanced', {
       preferSoftwareEncode: true,
     });
     expect(swSession?.videoSource).toContain('libx264');
+    expect(swSession?.videoSource).toContain('-x264-params repeat-headers=1');
     expect(swSession?.videoSource).not.toContain('h264_v4l2m2m');
   });
 
