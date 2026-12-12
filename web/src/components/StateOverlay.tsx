@@ -151,8 +151,8 @@ export function StateOverlay(props: StateOverlayProps): ReactElement | null {
       : 'bg-sky-400 text-slate-950 hover:bg-sky-300';
 
   return (
-    <div className="hud-scroll absolute inset-0 z-10 flex items-center justify-center overflow-y-auto bg-[#080b10]/90 bg-[radial-gradient(ellipse_at_top,_rgba(56,189,248,0.12),_transparent_62%)] px-3 py-12 sm:px-4 sm:pt-14 sm:pb-20 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950/85 px-4 py-4 text-center shadow-2xl backdrop-blur-md sm:px-6 sm:py-7">
+    <div className="hud-scroll absolute inset-0 z-10 flex justify-center overflow-y-auto bg-[#080b10]/90 bg-[radial-gradient(ellipse_at_top,_rgba(56,189,248,0.12),_transparent_62%)] px-3 py-4 sm:px-4 md:pt-14 md:pb-20 backdrop-blur-sm">
+      <div className="my-auto w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950/85 px-4 py-4 text-center shadow-2xl backdrop-blur-md sm:px-6 sm:py-7">
         <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-white/10 bg-slate-900/80 px-3 py-1 font-mono text-[10px] tracking-wider text-slate-300 sm:mb-4 sm:text-[11px]">
           <span className={`h-2 w-2 rounded-full ${descriptor.dotClass}`} />
           <span>{descriptor.badge}</span>

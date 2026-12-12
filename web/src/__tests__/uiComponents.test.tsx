@@ -304,6 +304,24 @@ describe('Cinema HUD UI Components', () => {
       },
     );
 
+    it('uses my-auto safe centering on the card without items-center on the scroll wrapper', () => {
+      const { container } = render(
+        <StateOverlay
+          status={makeStatus({ state: 'off', cameraOff: true })}
+          isViewerIdle={false}
+          onWake={vi.fn()}
+          onTurnOn={vi.fn()}
+          onResetCamera={vi.fn()}
+        />,
+      );
+
+      const scrollWrapper = container.firstElementChild as HTMLElement;
+      const card = scrollWrapper.firstElementChild as HTMLElement;
+      expect(scrollWrapper).toHaveClass('overflow-y-auto');
+      expect(scrollWrapper).not.toHaveClass('items-center');
+      expect(card).toHaveClass('my-auto');
+    });
+
     it('renders nothing (null) when state is live and not idle', () => {
       const { container } = render(
         <StateOverlay
