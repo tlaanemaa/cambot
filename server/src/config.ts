@@ -86,7 +86,7 @@ function parseCameraMode(raw: string | undefined): CameraMode {
   return 'auto';
 }
 
-function resolveGo2rtcPath(envValue: string | undefined): string {
+function resolveToolPath(envValue: string | undefined, toolName: string): string {
   const explicit = trimToUndefined(envValue);
   if (explicit !== undefined) {
     return explicit;
@@ -94,8 +94,8 @@ function resolveGo2rtcPath(envValue: string | undefined): string {
 
   const binNames =
     process.platform === 'win32'
-      ? ['go2rtc.exe', 'go2rtc']
-      : ['go2rtc', 'go2rtc.exe'];
+      ? [`${toolName}.exe`, toolName]
+      : [toolName, `${toolName}.exe`];
 
   const roots = [process.cwd(), path.resolve(import.meta.dirname, '../..')];
   for (const root of roots) {
@@ -107,7 +107,7 @@ function resolveGo2rtcPath(envValue: string | undefined): string {
     }
   }
 
-  return 'go2rtc';
+  return toolName;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -123,8 +123,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowUsbPowerCycle: parseBool(env.ALLOW_USB_POWER_CYCLE, false),
     cameraMode: parseCameraMode(env.CAMERA_MODE),
     accessPin: trimToUndefined(env.ACCESS_PIN),
-    ffmpegPath: trimToUndefined(env.FFMPEG_PATH) ?? 'ffmpeg',
-    go2rtcPath: resolveGo2rtcPath(env.GO2RTC_PATH),
+    ffmpegPath: resolveToolPath(env.FFMPEG_PATH, 'ffmpeg'),
+    go2rtcPath: resolveToolPath(env.GO2RTC_PATH, 'go2rtc'),
     hostIp: trimToUndefined(env.HOST_IP),
     cameraDeviceMatch: trimToUndefined(env.CAMERA_DEVICE_MATCH),
     audioDeviceMatch: trimToUndefined(env.AUDIO_DEVICE_MATCH),

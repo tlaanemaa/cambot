@@ -1,3 +1,4 @@
+import type { ChildProcess, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import { loadConfig } from '../config.js';
 import {
   buildGo2RtcConfig,
   Go2RtcManager,
+  parseExecSourceCommand,
   parseGo2RtcStreamStats,
 } from '../media/go2rtcManager.js';
 
@@ -205,17 +207,29 @@ describe('Go2RtcManager', () => {
     );
   });
 
-  it('exposes base URL and replaces stream sources via DELETE (tolerating 404) then PUT', async () => {
+  it('registers non-exec sources via DELETE + PUT and spawns exec: producers directly pushing RTSP TCP', async () => {
     const cfg = loadConfig({ GO2RTC_PORT: '1984' });
     const fetchFn = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
-    const manager = new Go2RtcManager(cfg, { fetchFn });
+    const spawnedProcs: ReturnType<typeof createFakeChildProcess>[] = [];
+    const spawnFn = vi.fn(() => {
+      const proc = createFakeChildProcess();
+      spawnedProcs.push(proc);
+      return proc as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+
+    const manager = new Go2RtcManager(cfg, { fetchFn, spawnFn, stopTimeoutMs: 50 });
     expect(manager.getBaseUrl()).toBe('http://127.0.0.1:1984');
 
-    await manager.setStreamSources('cambot', ['exec:v', 'exec:a']);
+    await manager.setStreamSources('cambot', [
+      'exec:ffmpeg -f dshow -i "video=Logitech Webcam C930e" -f rtsp {output}',
+      'exec:ffmpeg -f dshow -i "audio=Mic" -f rtsp {output}',
+      'ffmpeg:cambot#video=mjpeg',
+    ]);
 
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(fetchFn).toHaveBeenNthCalledWith(
@@ -228,12 +242,37 @@ describe('Go2RtcManager', () => {
     );
     expect(fetchFn).toHaveBeenNthCalledWith(
       2,
-      'http://127.0.0.1:1984/api/streams?name=cambot&src=exec%3Av&src=exec%3Aa',
+      'http://127.0.0.1:1984/api/streams?name=cambot&src=ffmpeg%3Acambot%23video%3Dmjpeg',
       expect.objectContaining({
         method: 'PUT',
         signal: expect.any(AbortSignal),
       }),
     );
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+    expect(spawnFn).toHaveBeenNthCalledWith(
+      1,
+      'ffmpeg',
+      [
+        '-f',
+        'dshow',
+        '-i',
+        'video=Logitech Webcam C930e',
+        '-f',
+        'rtsp',
+        '-rtsp_transport',
+        'tcp',
+        'rtsp://127.0.0.1:8554/cambot',
+      ],
+      expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe'] }),
+    );
+    expect(parseExecSourceCommand('exec:ffmpeg -i "a b" -f rtsp {output}', 'rtsp://127.0.0.1:8554/cambot')).toEqual({
+      cmd: 'ffmpeg',
+      args: ['-i', 'a b', '-f', 'rtsp', '-rtsp_transport', 'tcp', 'rtsp://127.0.0.1:8554/cambot'],
+    });
+
+    await manager.deleteStream('cambot');
+    expect(spawnedProcs[0].kill).toHaveBeenCalled();
+    expect(spawnedProcs[1].kill).toHaveBeenCalled();
   });
 
   it('deletes a stream via DELETE /api/streams?src=<name> with timeout signal', async () => {
@@ -252,6 +291,16 @@ describe('Go2RtcManager', () => {
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+
+  it('tolerates go2rtc v1.9.9 HTTP 400 "yaml: path not exist" on deleteStream', async () => {
+    const cfg = loadConfig({ GO2RTC_PORT: '1984' });
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('yaml: path not exist\n', { status: 400 }));
+
+    const manager = new Go2RtcManager(cfg, { fetchFn });
+    await expect(manager.deleteStream('cambot')).resolves.toBeUndefined();
   });
 
   it('fetches stream stats via GET /api/streams with timeout signal', async () => {
@@ -427,7 +476,7 @@ describe('Go2RtcManager', () => {
     const manager = new Go2RtcManager(cfg, { fetchFn });
 
     await expect(manager.deleteStream('cambot')).rejects.toThrow(/500/);
-    await expect(manager.setStreamSources('cambot', ['exec:v'])).rejects.toThrow(/503/);
+    await expect(manager.setStreamSources('cambot', ['ffmpeg:cambot#video=mjpeg'])).rejects.toThrow(/503/);
     await expect(manager.getStreamStats('cambot')).rejects.toThrow(/502/);
   });
 

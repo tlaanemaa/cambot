@@ -21,8 +21,8 @@ const V4L2_HEADER_SIMPLE = /^(.+):\s*$/;
 const V4L2_VIDEO_NODE = /^\s+(\/dev\/video\d+)\s*$/;
 const PLATFORM_NAME_PATTERN = /^(?:bcm2835|rpivid)/i;
 const ALSA_CARD_PATTERN = /^card\s+(\d+):\s*([^,\[]+?)(?:\s*\[([^\]]+)\])?,\s*device\s+(\d+):/i;
-const DSHOW_MODERN_PATTERN = /^(?:\[dshow[^\]]*\]\s*)?"([^"]+)"\s+\(([^)]+)\)\s*$/i;
-const DSHOW_LEGACY_PATTERN = /^(?:\[dshow[^\]]*\]\s*)?"([^"]+)"\s*$/;
+const DSHOW_MODERN_PATTERN = /^(?:\[[^\]]+\]\s*)?"([^"]+)"\s+\(([^)]+)\)\s*$/i;
+const DSHOW_LEGACY_PATTERN = /^(?:\[[^\]]+\]\s*)?"([^"]+)"\s*$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeMatch(match?: string): string | undefined {

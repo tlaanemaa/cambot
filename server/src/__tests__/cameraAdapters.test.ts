@@ -69,18 +69,18 @@ describe('FFmpeg source builders', () => {
       bitrateKbps: 2000,
     });
     expect(video).toMatch(/^exec:ffmpeg\b/);
-    expect(video).toContain('-f dshow');
-    expect(video).toContain('video="Logitech Webcam C930e"');
+    expect(video).toContain('-f dshow -vcodec mjpeg');
+    expect(video).toContain('-i "video=Logitech Webcam C930e"');
     expect(video).toContain('-c:v libx264');
     expect(video).toContain('-f rtsp {output}');
 
     const audio = buildWindowsAudioSource({
-      ffmpegPath: 'ffmpeg',
+      ffmpegPath: 'C:\\tools\\ffmpeg.exe',
       audioName: 'Microphone (Logitech Webcam C930e)',
     });
-    expect(audio).toMatch(/^exec:ffmpeg\b/);
+    expect(audio).toMatch(/^exec:C:\/tools\/ffmpeg\.exe\b/);
     expect(audio).toContain('-f dshow');
-    expect(audio).toContain('audio="Microphone (Logitech Webcam C930e)"');
+    expect(audio).toContain('-i "audio=Microphone (Logitech Webcam C930e)"');
     expect(audio).toContain('-c:a libopus');
     expect(audio).toContain('-f rtsp {output}');
   });
@@ -339,8 +339,8 @@ describe('WindowsDshowAdapter', () => {
       bitrateKbps: 2000,
       controlsSupported: false,
     });
-    expect(session?.videoSource).toContain('video="Logitech Webcam C930e"');
-    expect(session?.audioSource).toContain('audio="Microphone (Logitech Webcam C930e)"');
+    expect(session?.videoSource).toContain('-i "video=Logitech Webcam C930e"');
+    expect(session?.audioSource).toContain('-i "audio=Microphone (Logitech Webcam C930e)"');
     await expect(adapter.getControls()).resolves.toEqual([]);
   });
 

@@ -81,7 +81,7 @@ const PRIORITY_RESET_CONTROLS = new Set([
 ]);
 
 function formatExecArg(arg: string): string {
-  const cleaned = arg.replace(/["\r\n]/g, '');
+  const cleaned = arg.replace(/["\r\n]/g, '').replace(/\\/g, '/');
   if (/\s/.test(cleaned)) {
     return `"${cleaned}"`;
   }
@@ -161,7 +161,7 @@ export function buildWindowsVideoSource(params: {
     `exec:${formatExecArg(params.ffmpegPath)}`,
     '-hide_banner',
     '-loglevel warning',
-    `-f dshow -video_size ${params.width}x${params.height} -framerate ${params.fps} -i video="${safeVideoName}"`,
+    `-f dshow -vcodec mjpeg -video_size ${params.width}x${params.height} -framerate ${params.fps} -i "video=${safeVideoName}"`,
     '-an',
     `-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -b:v ${params.bitrateKbps}k -pix_fmt yuv420p -g ${gop}`,
     '-f rtsp {output}',
@@ -178,7 +178,7 @@ export function buildWindowsAudioSource(params: {
     `exec:${formatExecArg(params.ffmpegPath)}`,
     '-hide_banner',
     '-loglevel warning',
-    `-f dshow -i audio="${safeAudioName}" -c:a libopus -ar 48000 -b:a 48k -f rtsp {output}`,
+    `-f dshow -i "audio=${safeAudioName}" -c:a libopus -ar 48000 -b:a 48k -f rtsp {output}`,
   ].join(' ');
 }
 
@@ -462,10 +462,12 @@ export class WindowsDshowAdapter implements CameraAdapter {
     }
 
     const presetCfg = PRESET_CONFIGS[preset];
+    // Standard UVC 480p 16:9 width on Windows DirectShow is 848x480 (multiple of 16)
+    const width = preset === 'low' && presetCfg.width === 854 ? 848 : presetCfg.width;
     const videoSource = buildWindowsVideoSource({
       ffmpegPath: this.config.ffmpegPath,
       videoName: devices.videoName,
-      width: presetCfg.width,
+      width,
       height: presetCfg.height,
       fps: presetCfg.fps,
       bitrateKbps: presetCfg.bitrateKbps,
@@ -482,7 +484,7 @@ export class WindowsDshowAdapter implements CameraAdapter {
       cameraName: devices.videoName,
       videoSource,
       audioSource,
-      resolution: `${presetCfg.width}x${presetCfg.height}`,
+      resolution: `${width}x${presetCfg.height}`,
       fps: presetCfg.fps,
       bitrateKbps: presetCfg.bitrateKbps,
       controlsSupported: false,

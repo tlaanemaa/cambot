@@ -149,4 +149,17 @@ describe('parseDshowDeviceList', () => {
       audioName: 'Microphone (Logitech Webcam C930e)',
     });
   });
+
+  it('parses FFmpeg 8 [in#0 @ ...] DirectShow device lines', () => {
+    const raw = `
+[in#0 @ 0000027ad8ff1e80] "Logitech Webcam C930e" (video)
+[in#0 @ 0000027ad8ff1e80]   Alternative name "@device_pnp_\\\\?\\usb#vid_046d"
+[in#0 @ 0000027ad8ff1e80] "Microphone (Logitech Webcam C930e)" (audio)
+[in#0 @ 0000027ad8ff1e80]   Alternative name "@device_cm_{B15B9E2F}"
+`;
+    expect(parseDshowDeviceList(raw)).toEqual({
+      videoName: 'Logitech Webcam C930e',
+      audioName: 'Microphone (Logitech Webcam C930e)',
+    });
+  });
 });

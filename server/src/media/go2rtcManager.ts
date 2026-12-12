@@ -113,7 +113,7 @@ function classifyReceiverMedia(
  * WebRTC listener, and optional static advertised candidate for LAN/VPN access.
  */
 export function buildGo2RtcConfig(
-  config: Pick<AppConfig, 'go2rtcPort' | 'webrtcPort' | 'hostIp'>,
+  config: Pick<AppConfig, 'go2rtcPort' | 'webrtcPort' | 'hostIp'> & { ffmpegPath?: string },
 ): string {
   const lines = [
     'api:',
@@ -130,6 +130,13 @@ export function buildGo2RtcConfig(
   if (hostIp) {
     lines.push('  candidates:');
     lines.push(`    - ${JSON.stringify(`${hostIp}:${config.webrtcPort}`)}`);
+  }
+
+  const ffmpegBin = config.ffmpegPath?.trim();
+  if (ffmpegBin && ffmpegBin !== 'ffmpeg') {
+    lines.push('');
+    lines.push('ffmpeg:');
+    lines.push(`  bin: ${JSON.stringify(ffmpegBin.replace(/\\/g, '/'))}`);
   }
 
   lines.push('');
@@ -241,6 +248,7 @@ export function parseGo2RtcStreamStats(
 function pipePrefixedLogs(
   stream: Readable | null,
   logFn: (line: string) => void,
+  prefix = '[go2rtc]',
 ): void {
   if (!stream) {
     return;
@@ -253,13 +261,13 @@ function pipePrefixedLogs(
     remainder = lines.pop() ?? '';
     for (const line of lines) {
       if (line.trim().length > 0) {
-        logFn(`[go2rtc] ${line}`);
+        logFn(`${prefix} ${line}`);
       }
     }
   });
   stream.on('end', () => {
     if (remainder.trim().length > 0) {
-      logFn(`[go2rtc] ${remainder}`);
+      logFn(`${prefix} ${remainder}`);
     }
     remainder = '';
   });
@@ -267,6 +275,75 @@ function pipePrefixedLogs(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Tokenizes a `go2rtc` `exec:` source command into `{ cmd, args }`, replacing
+ * `{output}` with the local loopback RTSP publish URL (using TCP transport).
+ */
+export function parseExecSourceCommand(
+  execSource: string,
+  rtspUrl: string,
+): { cmd: string; args: string[] } | null {
+  if (!execSource.startsWith('exec:')) {
+    return null;
+  }
+  const body = execSource.slice('exec:'.length).trim();
+  if (!body) {
+    return null;
+  }
+
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  if (tokens.length === 0) {
+    return null;
+  }
+
+  const [cmd, ...rawArgs] = tokens;
+  const hasRtspFormat = rawArgs.some(
+    (arg, idx) => arg === '-f' && rawArgs[idx + 1] === 'rtsp',
+  );
+  const hasTransport = rawArgs.includes('-rtsp_transport');
+  const args: string[] = [];
+  for (const arg of rawArgs) {
+    if (arg === '{output}') {
+      if (hasRtspFormat && !hasTransport) {
+        args.push('-rtsp_transport', 'tcp');
+      }
+      args.push(rtspUrl);
+    } else {
+      args.push(arg);
+    }
+  }
+
+  return { cmd, args };
 }
 
 const RESTART_BACKOFF_MULTIPLIERS = [1, 2.5, 7.5, 15] as const;
@@ -288,6 +365,7 @@ export class Go2RtcManager {
   private readonly stopTimeoutMs: number;
 
   private child: ChildProcess | null = null;
+  private readonly producerChildren = new Map<string, ChildProcess[]>();
   private running = false;
   private stopping = false;
   private startPromise: Promise<void> | null = null;
@@ -350,6 +428,8 @@ export class Go2RtcManager {
       this.restartTimer = null;
     }
 
+    await this.stopAllProducers();
+
     const activeChild = this.child;
     if (activeChild) {
       this.child = null;
@@ -386,23 +466,69 @@ export class Go2RtcManager {
       return;
     }
 
-    const params = new URLSearchParams();
-    params.set('name', streamName);
+    const execSources: string[] = [];
+    const apiSources: string[] = [];
     for (const src of sources) {
-      params.append('src', src);
+      if (src.startsWith('exec:')) {
+        execSources.push(src);
+      } else {
+        apiSources.push(src);
+      }
     }
 
-    const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
-    const res = await this.fetchFn(url, {
-      method: 'PUT',
-      signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to register go2rtc stream "${streamName}": HTTP ${res.status}`);
+    if (apiSources.length > 0) {
+      const params = new URLSearchParams();
+      params.set('name', streamName);
+      for (const src of apiSources) {
+        params.append('src', src);
+      }
+
+      const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
+      const res = await this.fetchFn(url, {
+        method: 'PUT',
+        signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to register go2rtc stream "${streamName}": HTTP ${res.status}`);
+      }
+    }
+
+    if (execSources.length > 0) {
+      const rtspUrl = `rtsp://127.0.0.1:8554/${encodeURIComponent(streamName)}`;
+      const spawned: ChildProcess[] = [];
+      for (const execSrc of execSources) {
+        const parsed = parseExecSourceCommand(execSrc, rtspUrl);
+        if (!parsed) {
+          continue;
+        }
+        const proc = this.spawnFn(parsed.cmd, parsed.args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        pipePrefixedLogs(
+          proc.stdout,
+          (line) => process.stdout.write(`${line}\n`),
+          `[ffmpeg:${streamName}]`,
+        );
+        pipePrefixedLogs(
+          proc.stderr,
+          (line) => process.stderr.write(`${line}\n`),
+          `[ffmpeg:${streamName}]`,
+        );
+        proc.on('error', (err) => {
+          process.stderr.write(`[ffmpeg:${streamName}] spawn error: ${err.message}\n`);
+        });
+        spawned.push(proc);
+      }
+      if (spawned.length > 0) {
+        this.producerChildren.set(streamName, spawned);
+      }
     }
   }
 
   async deleteStream(streamName: string): Promise<void> {
+    await this.stopStreamProducers(streamName);
+
     const params = new URLSearchParams({ src: streamName });
     const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
     const res = await this.fetchFn(url, {
@@ -410,8 +536,28 @@ export class Go2RtcManager {
       signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
     });
     if (!res.ok && res.status !== 404) {
+      if (res.status === 400) {
+        const body = await res.text().catch(() => '');
+        if (/not exist|not found/i.test(body)) {
+          return;
+        }
+      }
       throw new Error(`Failed to delete go2rtc stream "${streamName}": HTTP ${res.status}`);
     }
+  }
+
+  private async stopStreamProducers(streamName: string): Promise<void> {
+    const procs = this.producerChildren.get(streamName);
+    if (!procs || procs.length === 0) {
+      return;
+    }
+    this.producerChildren.delete(streamName);
+    await Promise.all(procs.map((proc) => this.terminateChild(proc)));
+  }
+
+  private async stopAllProducers(): Promise<void> {
+    const names = [...this.producerChildren.keys()];
+    await Promise.all(names.map((name) => this.stopStreamProducers(name)));
   }
 
   async getStreamStats(streamName: string): Promise<StreamStats> {
