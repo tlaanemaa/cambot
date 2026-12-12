@@ -1,0 +1,25 @@
+services:
+  cambot:
+    image: ghcr.io/${GHCR_OWNER:-tlaanemaa}/cambot:latest
+    container_name: cambot
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    volumes:
+      - cambot_data:/data
+    environment:
+      - PORT=8080
+      - WEBRTC_PORT=8555
+      - HOST_IP=192.168.1.100
+      - ALLOW_USB_POWER_CYCLE=true
+      - SLEEP_GRACE_SECONDS=20
+      - VIEWER_IDLE_TIMEOUT_MINUTES=30
+      - MAX_SNAPSHOTS=100
+      - MAX_SNAPSHOT_MB=500
+      # Optional access & device overrides:
+      # - ACCESS_PIN=1234
+      # - CAMERA_DEVICE_MATCH=C930e
+      # - AUDIO_DEVICE_MATCH=C930e
+
+volumes:
+  cambot_data:
