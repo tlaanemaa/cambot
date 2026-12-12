@@ -342,6 +342,7 @@ export class CameraController extends EventEmitter {
         return this.getStatus();
       }
 
+      this.opGeneration += 1;
       const token = this.opGeneration;
       this.stopWatchdog();
       this.clearBackoffTimer();
@@ -452,7 +453,9 @@ export class CameraController extends EventEmitter {
       if (this.isShutdown || this.cameraOff || this.state !== 'live') {
         return;
       }
+      this.opGeneration += 1;
       const token = this.opGeneration;
+      this.stopWatchdog();
       const result = await this.attemptStart(token, { preferSoftwareEncode: false });
       if (!result.ok) {
         if (!result.cancelled && this.isTokenActive(token)) {
@@ -1082,10 +1085,11 @@ export class CameraController extends EventEmitter {
         }
 
         this.opGeneration += 1;
+        const sleepToken = this.opGeneration;
         this.stopWatchdog();
         this.clearBackoffTimer();
         await this.safeDeleteStream();
-        if (this.isShutdown || this.cameraOff || this.activeViewers > 0) {
+        if (this.isShutdown || this.cameraOff) {
           return;
         }
 
@@ -1093,6 +1097,10 @@ export class CameraController extends EventEmitter {
         this.recoveryStage = 0;
         this.backoffIndex = 0;
         this.setState('sleeping', 'Camera sleeping');
+
+        if (this.activeViewers > 0 && sleepToken === this.opGeneration) {
+          await this.performWake(sleepToken);
+        }
       });
     }, graceMs);
   }

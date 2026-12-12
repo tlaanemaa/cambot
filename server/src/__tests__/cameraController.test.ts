@@ -733,4 +733,150 @@ describe('CameraController', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(go2rtc.getStreamStats).toHaveBeenCalledTimes(4);
   });
+
+  it('wakes cleanly with active watchdog when a viewer reconnects while sleep deleteStream is awaiting', async () => {
+    const go2rtc = createMockGo2Rtc();
+    let resolveDelete!: () => void;
+    go2rtc.deleteStream.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    const adapter = createMockAdapter();
+    const controller = new CameraController({ config, stateStore, go2rtc, adapter });
+    await controller.init();
+
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+
+    // Drop to 0 and let 20s sleep grace expire so deleteStream starts awaiting
+    controller.onActiveViewersChanged(0, 0);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flushMicrotasks(4);
+    expect(go2rtc.deleteStream).toHaveBeenCalledTimes(1);
+
+    // Viewer reconnects while deleteStream is still in flight
+    controller.onActiveViewersChanged(1, 1);
+    resolveDelete();
+    await flushMicrotasks(12);
+
+    expect(controller.getStatus().state).toBe('live');
+    expect(controller.getStatus().activeViewers).toBe(1);
+    expect(adapter.prepareSession).toHaveBeenCalledTimes(2);
+    expect(go2rtc.setStreamSources).toHaveBeenCalledTimes(2);
+
+    // Watchdog must still be running on the newly woken stream
+    go2rtc.getStreamStats.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(go2rtc.getStreamStats).toHaveBeenCalledTimes(1);
+
+    await controller.shutdown();
+  });
+
+  it('ignores stale in-flight getStreamStats responses spanning setPreset and setFaultInjection restarts', async () => {
+    const go2rtc = createMockGo2Rtc();
+    let resolveStalePresetPoll!: (stats: StreamStats) => void;
+    let resolveStaleFaultPoll!: (stats: StreamStats) => void;
+    let pollCount = 0;
+
+    go2rtc.getStreamStats.mockImplementation(() => {
+      pollCount += 1;
+      if (pollCount === 1) {
+        return Promise.resolve({
+          active: true,
+          videoBytes: 50_000,
+          audioBytes: 1_000,
+          producerCount: 2,
+        });
+      }
+      if (pollCount === 2) {
+        return new Promise<StreamStats>((resolve) => {
+          resolveStalePresetPoll = resolve;
+        });
+      }
+      if (pollCount >= 3 && pollCount <= 6) {
+        const idx = pollCount - 2;
+        return Promise.resolve({
+          active: true,
+          videoBytes: idx * 1_000,
+          audioBytes: idx * 200,
+          producerCount: 2,
+        });
+      }
+      if (pollCount === 7) {
+        return new Promise<StreamStats>((resolve) => {
+          resolveStaleFaultPoll = resolve;
+        });
+      }
+      const idx = pollCount - 6;
+      return Promise.resolve({
+        active: true,
+        videoBytes: idx * 1_000,
+        audioBytes: idx * 200,
+        producerCount: 2,
+      });
+    });
+
+    const adapter = createMockAdapter();
+    const controller = new CameraController({ config, stateStore, go2rtc, adapter });
+    await controller.init();
+
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+
+    // Poll 1 advances videoBytes to 50_000
+    await vi.advanceTimersByTimeAsync(5_000);
+    // Poll 2 starts and hangs in flight
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushMicrotasks(2);
+    expect(pollCount).toBe(2);
+
+    // Switch preset while Poll 2 is in flight -> restarts stream with counter reset to 0
+    await controller.setPreset('crisp');
+    expect(controller.getStatus().state).toBe('live');
+
+    // Stale Poll 2 resolves with old stream's 100_000 byte count
+    resolveStalePresetPoll({
+      active: true,
+      videoBytes: 100_000,
+      audioBytes: 2_000,
+      producerCount: 2,
+    });
+    await flushMicrotasks();
+
+    // New crisp stream starts cleanly from 1_000 -> 4_000 over 20s (> 12s stall threshold)
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+    expect(adapter.prepareSession).toHaveBeenCalledTimes(2);
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+
+    // Poll 7 starts and hangs in flight across setFaultInjection('clear')
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushMicrotasks(2);
+    expect(pollCount).toBe(7);
+
+    await controller.setFaultInjection('clear');
+    expect(controller.getStatus().state).toBe('live');
+
+    resolveStaleFaultPoll({
+      active: true,
+      videoBytes: 250_000,
+      audioBytes: 5_000,
+      producerCount: 2,
+    });
+    await flushMicrotasks();
+
+    // New stream advances from 1_000 -> 4_000 over 20s without triggering false stall
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('live');
+    expect(adapter.prepareSession).toHaveBeenCalledTimes(3);
+    expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
+
+    await controller.shutdown();
+  });
 });
