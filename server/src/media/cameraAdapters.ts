@@ -373,6 +373,7 @@ export class LinuxV4l2Adapter implements CameraAdapter {
       return false;
     }
 
+    let target: string | null = null;
     try {
       const deviceLink = path.join(this.sysfsRoot, baseName, 'device');
       let currentDir = await this.realpathFn(deviceLink);
@@ -389,9 +390,8 @@ export class LinuxV4l2Adapter implements CameraAdapter {
           const bus = busRaw.trim();
           const dev = devRaw.trim();
           if (/^\d+$/.test(bus) && /^\d+$/.test(dev)) {
-            const target = `${bus.padStart(3, '0')}/${dev.padStart(3, '0')}`;
-            await this.execFileFn('usbreset', [target]);
-            return true;
+            target = `${bus.padStart(3, '0')}/${dev.padStart(3, '0')}`;
+            break;
           }
         } catch {
           // Walk up to parent sysfs node
@@ -407,7 +407,16 @@ export class LinuxV4l2Adapter implements CameraAdapter {
       return false;
     }
 
-    return false;
+    if (!target) {
+      return false;
+    }
+
+    try {
+      await this.execFileFn('usbreset', [target]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async powerCycleUsbHub(): Promise<boolean> {

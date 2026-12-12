@@ -206,6 +206,42 @@ describe('LinuxV4l2Adapter', () => {
     expect(execFileFn).toHaveBeenCalledWith('usbreset', ['001/004']);
   });
 
+  it('does not escalate usbreset to ancestor USB hubs when device usbreset fails', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cambot-sysfs-hub-'));
+    tempDirs.push(tmpRoot);
+
+    const usbHubDir = path.join(tmpRoot, 'devices', '1-1');
+    const usbDeviceDir = path.join(usbHubDir, '1-1.2');
+    const usbInterfaceDir = path.join(usbDeviceDir, '1-1.2-if0');
+    const videoClassDir = path.join(tmpRoot, 'class', 'video4linux', 'video2');
+    await fs.mkdir(usbInterfaceDir, { recursive: true });
+    await fs.mkdir(videoClassDir, { recursive: true });
+    await fs.writeFile(path.join(usbHubDir, 'busnum'), '1\n', 'utf8');
+    await fs.writeFile(path.join(usbHubDir, 'devnum'), '2\n', 'utf8');
+    await fs.writeFile(path.join(usbDeviceDir, 'busnum'), '1\n', 'utf8');
+    await fs.writeFile(path.join(usbDeviceDir, 'devnum'), '4\n', 'utf8');
+
+    const execFileFn = vi.fn().mockRejectedValue(new Error('usbreset failed'));
+    const cfg = loadConfig({ CAMERA_MODE: 'linux' });
+    const adapter = new LinuxV4l2Adapter(cfg, {
+      discoverVideo: vi.fn().mockResolvedValue({
+        devicePath: '/dev/video2',
+        name: 'Logitech Webcam C930e',
+        cameraKey: 'usb-logitech-c930e',
+      }),
+      discoverAudio: vi.fn().mockResolvedValue(null),
+      readMjpegModes: vi.fn().mockResolvedValue([]),
+      execFileFn,
+      sysfsRoot: path.join(tmpRoot, 'class', 'video4linux'),
+      realpathFn: vi.fn().mockResolvedValue(usbInterfaceDir),
+    });
+
+    await adapter.prepareSession('balanced');
+    await expect(adapter.resetUsbDevice()).resolves.toBe(false);
+    expect(execFileFn).toHaveBeenCalledTimes(1);
+    expect(execFileFn).toHaveBeenCalledWith('usbreset', ['001/004']);
+  });
+
   it('delegates setControl and resetControlsToDefaults to V4L2 helpers', async () => {
     const cfg = loadConfig({ CAMERA_MODE: 'linux' });
     const setControlFn = vi.fn().mockResolvedValue(undefined);
