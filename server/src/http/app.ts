@@ -252,8 +252,16 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const activeProxySockets = new Set<Duplex>();
   const viewerSockets = new Map<string, WebSocket>();
   const readyClients = new Set<WebSocket>();
+
+  proxy.on('open', (proxySocket) => {
+    activeProxySockets.add(proxySocket);
+    proxySocket.once('close', () => {
+      activeProxySockets.delete(proxySocket);
+    });
+  });
   let closed = false;
   let closePromise: Promise<void> | null = null;
   let telemetryInFlight = false;
@@ -468,6 +476,10 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
         rejectUpgrade(socket, 409, 'Conflict');
         return;
       }
+      activeProxySockets.add(socket);
+      socket.once('close', () => {
+        activeProxySockets.delete(socket);
+      });
       req.url = rewriteStreamProxyUrl(req.url ?? '/api/stream');
       proxy.ws(req, socket, head, { target: go2rtc.getBaseUrl() });
       return;
@@ -689,27 +701,39 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
     }
   });
 
-  apiRouter.get('/snapshots/:id', async (req, res) => {
-    await serveSnapshotFile(req, res, { download: false });
+  apiRouter.get('/snapshots/:id', async (req, res, next) => {
+    try {
+      await serveSnapshotFile(req, res, { download: false });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  apiRouter.get('/snapshots/:id/download', async (req, res) => {
-    await serveSnapshotFile(req, res, { download: true });
+  apiRouter.get('/snapshots/:id/download', async (req, res, next) => {
+    try {
+      await serveSnapshotFile(req, res, { download: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  apiRouter.delete('/snapshots/:id', async (req, res) => {
+  apiRouter.delete('/snapshots/:id', async (req, res, next) => {
     const id = req.params.id;
     if (!SAFE_SNAPSHOT_ID_REGEX.test(id)) {
       res.status(400).json({ error: 'Invalid snapshot ID' });
       return;
     }
-    const deleted = await snapshotStore.delete(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'Snapshot not found' });
-      return;
+    try {
+      const deleted = await snapshotStore.delete(id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Snapshot not found' });
+        return;
+      }
+      broadcastWs({ type: 'snapshots', payload: snapshotStore.list() });
+      res.status(204).end();
+    } catch (err) {
+      next(err);
     }
-    broadcastWs({ type: 'snapshots', payload: snapshotStore.list() });
-    res.status(204).end();
   });
 
   if (config.cameraMode === 'mock') {
@@ -801,6 +825,15 @@ export function createServerApp(deps: ServerAppDeps): ServerAppInstance {
     viewerSockets.clear();
 
     proxy.removeAllListeners();
+    proxy.on('error', () => {});
+    for (const sock of activeProxySockets) {
+      try {
+        sock.destroy();
+      } catch {
+        // Ignore already-destroyed proxy sockets
+      }
+    }
+    activeProxySockets.clear();
     proxy.close();
 
     closePromise = (async () => {

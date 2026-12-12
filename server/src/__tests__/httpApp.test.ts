@@ -832,4 +832,34 @@ describe('HTTP API, WebSocket Hub, Stream Proxy & PIN Gate', () => {
       await linuxHarness.teardown();
     }
   });
+
+  it('returns 500 when snapshotStore.delete throws and closes cleanly with active stream proxy sockets', async () => {
+    const h = await createTestHarness();
+    try {
+      const deleteSpy = vi
+        .spyOn(h.snapshotStore, 'delete')
+        .mockRejectedValueOnce(new Error('disk I/O failure'));
+
+      const res = await request(h.app).delete('/api/snapshots/valid_id_1234');
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ error: 'Internal server error' });
+      expect(deleteSpy).toHaveBeenCalledWith('valid_id_1234');
+
+      // Open an active proxied stream WS, establish data flow, and close server cleanly
+      const activeStreamWs = await openRawWs(
+        `ws://127.0.0.1:${h.port}/api/stream/ws?src=cambot`,
+      );
+      activeStreamWs.on('error', () => undefined);
+      const echoPromise = new Promise<string>((resolve) => {
+        activeStreamWs.once('message', (d) => resolve(d.toString()));
+      });
+      activeStreamWs.send('active-stream');
+      expect(await echoPromise).toBe('echo:active-stream');
+
+      await expect(h.close()).resolves.toBeUndefined();
+      activeStreamWs.terminate();
+    } finally {
+      await h.teardown();
+    }
+  });
 });
