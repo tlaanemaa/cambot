@@ -140,6 +140,12 @@ export function buildGo2RtcConfig(
   }
 
   lines.push('');
+  lines.push('streams:');
+  lines.push('  cambot: []');
+  lines.push('  cambot_mjpeg:');
+  lines.push('    - "ffmpeg:cambot#video=mjpeg"');
+
+  lines.push('');
   return lines.join('\n');
 }
 
@@ -460,7 +466,7 @@ export class Go2RtcManager {
   }
 
   async setStreamSources(streamName: string, sources: string[]): Promise<void> {
-    await this.deleteStream(streamName);
+    await this.stopStreamProducers(streamName);
 
     if (sources.length === 0) {
       return;
@@ -477,6 +483,7 @@ export class Go2RtcManager {
     }
 
     if (apiSources.length > 0) {
+      await this.deleteGo2RtcStream(streamName);
       const params = new URLSearchParams();
       params.set('name', streamName);
       for (const src of apiSources) {
@@ -527,8 +534,19 @@ export class Go2RtcManager {
   }
 
   async deleteStream(streamName: string): Promise<void> {
+    const hadProducers = (this.producerChildren.get(streamName)?.length ?? 0) > 0;
     await this.stopStreamProducers(streamName);
 
+    // Pre-declared push streams (e.g. `cambot` in go2rtc.yaml) must stay registered in go2rtc
+    // so subsequent RTSP publishes are accepted; stopping their ffmpeg producers clears them cleanly.
+    if (hadProducers) {
+      return;
+    }
+
+    await this.deleteGo2RtcStream(streamName);
+  }
+
+  private async deleteGo2RtcStream(streamName: string): Promise<void> {
     const params = new URLSearchParams({ src: streamName });
     const url = `${this.getBaseUrl()}/api/streams?${params.toString()}`;
     const res = await this.fetchFn(url, {
@@ -572,7 +590,8 @@ export class Go2RtcManager {
   }
 
   async grabSnapshotJpeg(streamName: string): Promise<Buffer> {
-    const params = new URLSearchParams({ src: streamName });
+    const mjpegStream = streamName.endsWith('_mjpeg') ? streamName : `${streamName}_mjpeg`;
+    const params = new URLSearchParams({ src: mjpegStream });
     const url = `${this.getBaseUrl()}/api/frame.jpeg?${params.toString()}`;
     const res = await this.fetchFn(url, {
       signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),

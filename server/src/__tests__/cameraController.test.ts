@@ -179,7 +179,6 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
     expect(statuses.some((s) => s.state === 'waking')).toBe(true);
     expect(statuses.at(-1)?.state).toBe('live');
@@ -368,7 +367,6 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video crisp',
       'exec:ffmpeg -audio hw:1,0',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     await controller.shutdown();
@@ -416,7 +414,6 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 2 (10s): retry 2
@@ -426,7 +423,6 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
       'exec:ffmpeg -audio hw:1,0',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 3 (15s): drops audio source and keeps video live
@@ -436,7 +432,6 @@ describe('CameraController', () => {
     expect(go2rtc.setStreamSources).toHaveBeenCalledTimes(4);
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     // Poll 4 (20s): remains stable video-only without re-registering or USB recovery
@@ -463,7 +458,6 @@ describe('CameraController', () => {
     expect(controller.getStatus().audioStatus).toBe('unavailable');
     expect(go2rtc.setStreamSources).toHaveBeenCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
 
     await controller.shutdown();
@@ -728,7 +722,6 @@ describe('CameraController', () => {
     expect(controller.getStatus().audioStatus).toBe('unavailable');
     expect(go2rtc.setStreamSources).toHaveBeenLastCalledWith('cambot', [
       'exec:ffmpeg -video balanced',
-      'ffmpeg:cambot#video=mjpeg',
     ]);
     expect(pollIndex).toBe(5);
     expect(adapter.resetUsbDevice).not.toHaveBeenCalled();

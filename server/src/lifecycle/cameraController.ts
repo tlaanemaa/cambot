@@ -804,10 +804,7 @@ export class CameraController extends EventEmitter {
     videoSource: string,
     audioSource: string | null,
   ): string[] {
-    const mjpegSource = `ffmpeg:${this.streamName}#video=mjpeg`;
-    return audioSource
-      ? [videoSource, audioSource, mjpegSource]
-      : [videoSource, mjpegSource];
+    return audioSource ? [videoSource, audioSource] : [videoSource];
   }
 
   private async onWatchdogTick(): Promise<void> {

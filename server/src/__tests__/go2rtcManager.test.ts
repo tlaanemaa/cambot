@@ -352,7 +352,7 @@ describe('Go2RtcManager', () => {
     const buf = await manager.grabSnapshotJpeg('cambot');
     expect(fetchFn).toHaveBeenNthCalledWith(
       1,
-      'http://127.0.0.1:1984/api/frame.jpeg?src=cambot',
+      'http://127.0.0.1:1984/api/frame.jpeg?src=cambot_mjpeg',
       expect.objectContaining({
         signal: expect.any(AbortSignal),
       }),

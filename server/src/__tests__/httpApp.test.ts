@@ -1,8 +1,11 @@
+import type { ChildProcess, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -54,7 +57,7 @@ async function startStubGo2Rtc(jpeg: Buffer): Promise<StubGo2Rtc> {
   const wsRequests: string[] = [];
   const upgradeSockets = new Set<net.Socket>();
   let videoBytes = 1024;
-  let streamSources: string[] = [];
+  let streamSources: string[] = ['cambot'];
 
   const server = http.createServer((req, res) => {
     const reqUrl = req.url ?? '/';
@@ -298,7 +301,27 @@ describe('HTTP API, WebSocket Hub, Stream Proxy & PIN Gate', () => {
     });
     await snapshotStore.init();
 
-    const go2rtc = new Go2RtcManager(config);
+    const spawnFn = vi.fn(() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+        killed: boolean;
+        exitCode: number | null;
+        kill: ReturnType<typeof vi.fn>;
+      };
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.killed = false;
+      proc.exitCode = null;
+      proc.kill = vi.fn(() => {
+        proc.killed = true;
+        proc.exitCode = 0;
+        queueMicrotask(() => proc.emit('exit', 0, 'SIGTERM'));
+        return true;
+      });
+      return proc as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+    const go2rtc = new Go2RtcManager(config, { spawnFn, stopTimeoutMs: 50 });
     const adapter = new MockCameraAdapter(config);
     const presence = new PresenceManager({
       staleTimeoutMs: opts.presenceTimeoutMs ?? 25_000,

@@ -197,7 +197,7 @@ describe('StreamPlayer transport runtime', () => {
     const img = container.querySelector('img');
     expect(img).not.toBeNull();
     expect(img?.getAttribute('src')).toMatch(
-      /^\/api\/stream\/stream\.mjpeg\?src=cambot&_t=\d+$/,
+      /^\/api\/stream\/stream\.mjpeg\?src=cambot_mjpeg&_t=\d+$/,
     );
     expect(onTransportChange).toHaveBeenLastCalledWith('mjpeg');
     expect(onAudioUnavailableReason).toHaveBeenLastCalledWith(

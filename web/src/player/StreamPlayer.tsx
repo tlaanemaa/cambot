@@ -429,7 +429,7 @@ export function StreamPlayer(props: StreamPlayerProps): ReactElement {
         <img
           ref={imgRef}
           key={mjpegKey}
-          src={`/api/stream/stream.mjpeg?src=${STREAM_SRC}&_t=${mjpegKey}`}
+          src={`/api/stream/stream.mjpeg?src=${STREAM_SRC}_mjpeg&_t=${mjpegKey}`}
           alt="Live camera stream"
           onLoad={handleMjpegLoad}
           onError={handleMjpegError}
