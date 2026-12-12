@@ -75,45 +75,58 @@ attachPrefixedOutput(webChild.stderr, '[web]', process.stderr);
 
 let shuttingDown = false;
 let remaining = 2;
-let exitCode = 0;
+let forceExitTimer = null;
 
 function shutdown(reason, code = 0) {
   if (shuttingDown) {
     return;
   }
   shuttingDown = true;
-  exitCode = code;
+  process.exitCode = code;
   if (reason) {
     console.log(`[dev] Stopping processes (${reason})...`);
   }
   terminateChild(serverChild);
   terminateChild(webChild);
+
+  forceExitTimer = setTimeout(() => {
+    process.exit(process.exitCode ?? code);
+  }, 5000);
+  forceExitTimer.unref();
 }
 
-function onChildExit(name, code, signal) {
-  remaining -= 1;
-  if (!shuttingDown) {
-    const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
-    const unexpectedCode = code && code !== 0 ? code : 1;
-    shutdown(`${name} exited with ${detail}`, unexpectedCode);
-  }
-  if (remaining <= 0) {
-    process.exit(exitCode);
-  }
+function watchChild(name, child) {
+  let settled = false;
+  const finishChild = () => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    remaining -= 1;
+    if (remaining <= 0 && forceExitTimer) {
+      clearTimeout(forceExitTimer);
+      forceExitTimer = null;
+    }
+  };
+
+  child.on('close', (code, signal) => {
+    if (!shuttingDown) {
+      const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
+      const unexpectedCode = code && code !== 0 ? code : 1;
+      shutdown(`${name} exited with ${detail}`, unexpectedCode);
+    }
+    finishChild();
+  });
+
+  child.on('error', (err) => {
+    console.error(`[dev] Failed to start ${name}: ${err.message}`);
+    shutdown(`${name} spawn error`, 1);
+    finishChild();
+  });
 }
 
-serverChild.on('exit', (code, signal) => onChildExit('server', code, signal));
-webChild.on('exit', (code, signal) => onChildExit('web', code, signal));
-
-serverChild.on('error', (err) => {
-  console.error(`[dev] Failed to start server: ${err.message}`);
-  shutdown('server spawn error', 1);
-});
-
-webChild.on('error', (err) => {
-  console.error(`[dev] Failed to start web: ${err.message}`);
-  shutdown('web spawn error', 1);
-});
+watchChild('server', serverChild);
+watchChild('web', webChild);
 
 process.once('SIGINT', () => shutdown('SIGINT', 0));
 process.once('SIGTERM', () => shutdown('SIGTERM', 0));
