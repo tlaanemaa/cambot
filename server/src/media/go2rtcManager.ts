@@ -142,8 +142,6 @@ export function buildGo2RtcConfig(
   lines.push('');
   lines.push('streams:');
   lines.push('  cambot: []');
-  lines.push('  cambot_mjpeg:');
-  lines.push('    - "ffmpeg:cambot#video=mjpeg"');
 
   lines.push('');
   return lines.join('\n');
@@ -501,6 +499,17 @@ export class Go2RtcManager {
     }
 
     if (execSources.length > 0) {
+      // Ensure companion MJPEG/snapshot transcoder stream exists while live
+      const mjpegName = `${streamName}_mjpeg`;
+      const mjpegParams = new URLSearchParams({
+        name: mjpegName,
+        src: `ffmpeg:${streamName}#video=mjpeg`,
+      });
+      await this.fetchFn(`${this.getBaseUrl()}/api/streams?${mjpegParams.toString()}`, {
+        method: 'PUT',
+        signal: AbortSignal.timeout(STREAM_CONTROL_TIMEOUT_MS),
+      }).catch(() => {});
+
       const rtspUrl = `rtsp://127.0.0.1:8554/${encodeURIComponent(streamName)}`;
       const spawned: ChildProcess[] = [];
       for (const execSrc of execSources) {
@@ -538,8 +547,9 @@ export class Go2RtcManager {
     await this.stopStreamProducers(streamName);
 
     // Pre-declared push streams (e.g. `cambot` in go2rtc.yaml) must stay registered in go2rtc
-    // so subsequent RTSP publishes are accepted; stopping their ffmpeg producers clears them cleanly.
+    // so subsequent RTSP publishes are accepted; tear down companion `_mjpeg` stream to stop retries while sleeping.
     if (hadProducers) {
+      await this.deleteGo2RtcStream(`${streamName}_mjpeg`).catch(() => {});
       return;
     }
 

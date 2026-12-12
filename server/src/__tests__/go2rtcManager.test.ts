@@ -213,6 +213,7 @@ describe('Go2RtcManager', () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
     const spawnedProcs: ReturnType<typeof createFakeChildProcess>[] = [];
@@ -231,7 +232,7 @@ describe('Go2RtcManager', () => {
       'ffmpeg:cambot#video=mjpeg',
     ]);
 
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(fetchFn).toHaveBeenNthCalledWith(
       1,
       'http://127.0.0.1:1984/api/streams?src=cambot',
@@ -243,6 +244,14 @@ describe('Go2RtcManager', () => {
     expect(fetchFn).toHaveBeenNthCalledWith(
       2,
       'http://127.0.0.1:1984/api/streams?name=cambot&src=ffmpeg%3Acambot%23video%3Dmjpeg',
+      expect.objectContaining({
+        method: 'PUT',
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      3,
+      'http://127.0.0.1:1984/api/streams?name=cambot_mjpeg&src=ffmpeg%3Acambot%23video%3Dmjpeg',
       expect.objectContaining({
         method: 'PUT',
         signal: expect.any(AbortSignal),
