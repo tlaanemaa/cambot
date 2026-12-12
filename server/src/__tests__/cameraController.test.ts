@@ -333,7 +333,7 @@ describe('CameraController', () => {
 
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
 
     expect(adapter.prepareSession).toHaveBeenCalledWith('low', { preferSoftwareEncode: false });
     expect(adapter.setControl.mock.calls).toEqual([
@@ -402,7 +402,7 @@ describe('CameraController', () => {
 
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
 
     expect(controller.getStatus().state).toBe('live');
     expect(controller.getStatus().audioStatus).toBe('active');
@@ -457,7 +457,7 @@ describe('CameraController', () => {
     const controller = new CameraController({ config, stateStore, go2rtc, adapter });
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
 
     expect(controller.getStatus().state).toBe('live');
     expect(controller.getStatus().audioStatus).toBe('unavailable');
@@ -475,10 +475,10 @@ describe('CameraController', () => {
       ALLOW_USB_POWER_CYCLE: 'true',
     });
     const go2rtc = createMockGo2Rtc();
-    // Video advances once then stalls permanently
+    // Video starts at 1000 bytes then stalls permanently
     go2rtc.getStreamStats.mockResolvedValue({
       active: true,
-      videoBytes: 0,
+      videoBytes: 1000,
       audioBytes: 0,
       producerCount: 1,
     });
@@ -498,7 +498,7 @@ describe('CameraController', () => {
 
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
     expect(controller.getStatus().state).toBe('live');
 
     // Make all recovery attempts fail discovery so escalation runs cleanly end-to-end
@@ -569,7 +569,7 @@ describe('CameraController', () => {
     const go2rtc = createMockGo2Rtc();
     go2rtc.getStreamStats.mockResolvedValue({
       active: true,
-      videoBytes: 0,
+      videoBytes: 1000,
       audioBytes: 0,
       producerCount: 2,
     });
@@ -581,7 +581,7 @@ describe('CameraController', () => {
     const controller = new CameraController({ config, stateStore, go2rtc, adapter });
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
 
     // Soft-fail cycle 1: stalled 15s -> Tier 1 Attempt 1 (hw), goes live but still 0 bytes
     await vi.advanceTimersByTimeAsync(15_000);
@@ -668,7 +668,7 @@ describe('CameraController', () => {
 
     await controller.init();
     controller.onActiveViewersChanged(1, 1);
-    await flushMicrotasks();
+    await flushMicrotasks(12);
     expect(controller.getStatus().state).toBe('live');
 
     go2rtc.setStreamSources.mockClear();
@@ -730,7 +730,7 @@ describe('CameraController', () => {
       'exec:ffmpeg -video balanced',
       'ffmpeg:cambot#video=mjpeg',
     ]);
-    expect(pollIndex).toBe(4);
+    expect(pollIndex).toBe(5);
     expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
 
     // Shutdown deletes active stream and stops all future polling/sleep timers
@@ -738,7 +738,7 @@ describe('CameraController', () => {
     await controller.shutdown();
     expect(go2rtc.deleteStream).toHaveBeenCalledWith('cambot');
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(go2rtc.getStreamStats).toHaveBeenCalledTimes(4);
+    expect(go2rtc.getStreamStats).toHaveBeenCalledTimes(5);
   });
 
   it('wakes cleanly with active watchdog when a viewer reconnects while sleep deleteStream is awaiting', async () => {
@@ -976,7 +976,7 @@ describe('CameraController', () => {
     const go2rtc = createMockGo2Rtc();
     go2rtc.getStreamStats.mockResolvedValue({
       active: true,
-      videoBytes: 0,
+      videoBytes: 1000,
       audioBytes: 0,
       producerCount: 1,
     });
@@ -1009,6 +1009,46 @@ describe('CameraController', () => {
     expect(adapter.resetUsbDevice).not.toHaveBeenCalled();
     expect(adapter.powerCycleUsbHub).not.toHaveBeenCalled();
     expect(controller.getStatus().state).toBe('sleeping');
+
+    await controller.shutdown();
+  });
+
+  it('stays in waking until go2rtc reports videoBytes > 0 before transitioning to live', async () => {
+    const go2rtc = createMockGo2Rtc();
+    let statsPollCount = 0;
+    go2rtc.getStreamStats.mockImplementation(async () => {
+      statsPollCount += 1;
+      if (statsPollCount < 4) {
+        return { active: false, videoBytes: 0, audioBytes: 0, producerCount: 0 };
+      }
+      return { active: true, videoBytes: 42_000, audioBytes: 2_000, producerCount: 2 };
+    });
+
+    const adapter = createMockAdapter();
+    const controller = new CameraController({
+      config,
+      stateStore,
+      go2rtc,
+      adapter,
+      timers: { streamReadyPollMs: 250, streamReadyTimeoutMs: 5_000 },
+    });
+    await controller.init();
+
+    controller.onActiveViewersChanged(1, 1);
+    await flushMicrotasks();
+
+    // Still waking while ffmpeg opens camera and produces 0 bytes
+    expect(controller.getStatus().state).toBe('waking');
+    expect(controller.getStatus().statusDetail).toContain('Waiting for first video frame');
+
+    await vi.advanceTimersByTimeAsync(500);
+    await flushMicrotasks();
+    expect(controller.getStatus().state).toBe('waking');
+
+    // On 4th poll (750ms), videoBytes > 0 -> transitions to live
+    await vi.advanceTimersByTimeAsync(250);
+    await flushMicrotasks(12);
+    expect(controller.getStatus().state).toBe('live');
 
     await controller.shutdown();
   });

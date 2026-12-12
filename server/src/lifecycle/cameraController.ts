@@ -29,6 +29,8 @@ export interface CameraControllerTimers {
   usbResetWaitMs?: number;
   hubCycleWaitMs?: number;
   backoffMs?: number[];
+  streamReadyPollMs?: number;
+  streamReadyTimeoutMs?: number;
 }
 
 export interface CameraControllerDeps {
@@ -47,10 +49,12 @@ interface ResolvedTimers {
   usbResetWaitMs: number;
   hubCycleWaitMs: number;
   backoffMs: number[];
+  streamReadyPollMs: number;
+  streamReadyTimeoutMs: number;
 }
 
 type StartAttemptResult =
-  | { ok: true; session: CameraSessionInfo }
+  | { ok: true; session: CameraSessionInfo; initialVideoBytes: number }
   | { ok: false; cancelled: boolean; errorDetail: string };
 
 const DEFAULT_STREAM_NAME = 'cambot';
@@ -60,6 +64,8 @@ const DEFAULT_AUDIO_RETRY_DELAY_MS = 5_000;
 const DEFAULT_USB_RESET_WAIT_MS = 3_000;
 const DEFAULT_HUB_CYCLE_WAIT_MS = 5_000;
 const DEFAULT_BACKOFF_MS = [30_000, 60_000, 300_000];
+const DEFAULT_STREAM_READY_POLL_MS = 250;
+const DEFAULT_STREAM_READY_TIMEOUT_MS = 8_000;
 const MAX_AUDIO_RETRIES = 2;
 
 function cloneControls(controls: CameraControl[]): CameraControl[] {
@@ -140,6 +146,9 @@ export class CameraController extends EventEmitter {
       hubCycleWaitMs: deps.timers?.hubCycleWaitMs ?? DEFAULT_HUB_CYCLE_WAIT_MS,
       backoffMs:
         backoff && backoff.length > 0 ? [...backoff] : [...DEFAULT_BACKOFF_MS],
+      streamReadyPollMs: deps.timers?.streamReadyPollMs ?? DEFAULT_STREAM_READY_POLL_MS,
+      streamReadyTimeoutMs:
+        deps.timers?.streamReadyTimeoutMs ?? DEFAULT_STREAM_READY_TIMEOUT_MS,
     };
   }
 
@@ -371,7 +380,7 @@ export class CameraController extends EventEmitter {
         return this.getStatus();
       }
 
-      this.enterLiveState(result.session);
+      this.enterLiveState(result.session, result.initialVideoBytes);
       return this.getStatus();
     });
   }
@@ -473,7 +482,7 @@ export class CameraController extends EventEmitter {
         return;
       }
       this.recoveryStage = 0;
-      this.enterLiveState(result.session);
+      this.enterLiveState(result.session, result.initialVideoBytes);
     });
   }
 
@@ -562,7 +571,7 @@ export class CameraController extends EventEmitter {
     }
 
     this.backoffIndex = 0;
-    this.enterLiveState(result.session);
+    this.enterLiveState(result.session, result.initialVideoBytes);
   }
 
   private async attemptStart(
@@ -628,7 +637,55 @@ export class CameraController extends EventEmitter {
       return { ok: false, cancelled: true, errorDetail: 'Operation cancelled' };
     }
 
-    return { ok: true, session };
+    if (this.state === 'waking') {
+      this.setState('waking', 'Waiting for first video frame…');
+    }
+
+    const readyBytes = await this.waitForVideoReady(token);
+    if (!this.isTokenActive(token)) {
+      await this.safeDeleteStream();
+      return { ok: false, cancelled: true, errorDetail: 'Operation cancelled' };
+    }
+    if (readyBytes === null) {
+      await this.safeDeleteStream();
+      return {
+        ok: false,
+        cancelled: false,
+        errorDetail: 'Video stream produced no frames',
+      };
+    }
+
+    return { ok: true, session, initialVideoBytes: readyBytes };
+  }
+
+  private async waitForVideoReady(token: number): Promise<number | null> {
+    const deadline = Date.now() + this.timers.streamReadyTimeoutMs;
+    while (this.isTokenActive(token)) {
+      try {
+        const stats = await this.go2rtc.getStreamStats(this.streamName);
+        if (!this.isTokenActive(token)) {
+          return null;
+        }
+        if (stats.videoBytes > 0) {
+          return stats.videoBytes;
+        }
+      } catch {
+        // Keep polling until deadline
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return null;
+      }
+      const completed = await this.cancellableWait(
+        Math.min(this.timers.streamReadyPollMs, remaining),
+        token,
+      );
+      if (!completed) {
+        return null;
+      }
+    }
+    return null;
   }
 
   private async replaySavedControls(
@@ -678,11 +735,11 @@ export class CameraController extends EventEmitter {
     this.emit('controlsChanged', this.getControls());
   }
 
-  private enterLiveState(session: CameraSessionInfo): void {
+  private enterLiveState(session: CameraSessionInfo, initialVideoBytes = 0): void {
     this.session = session;
     this.audioActiveInStream = session.audioSource !== null;
     this.audioStatus = session.audioSource !== null ? 'active' : 'unavailable';
-    this.resetWatchdogCounters();
+    this.resetWatchdogCounters(initialVideoBytes);
     this.setState('live', 'Streaming live');
     this.scheduleWatchdogPoll();
 
@@ -700,9 +757,9 @@ export class CameraController extends EventEmitter {
     this.scheduleBackoffIfViewersPresent();
   }
 
-  private resetWatchdogCounters(): void {
+  private resetWatchdogCounters(initialVideoBytes = 0): void {
     const now = Date.now();
-    this.lastVideoBytes = 0;
+    this.lastVideoBytes = initialVideoBytes;
     this.videoResetPending = false;
     this.lastVideoProgressAt = now;
     this.lastAudioBytes = 0;
@@ -972,7 +1029,7 @@ export class CameraController extends EventEmitter {
       });
       if (res.ok) {
         this.recoveryStage = step.nextStage;
-        this.enterLiveState(res.session);
+        this.enterLiveState(res.session, res.initialVideoBytes);
         return;
       }
       if (res.cancelled || !this.isTokenActive(token)) {
@@ -1066,7 +1123,7 @@ export class CameraController extends EventEmitter {
     const res = await this.attemptStart(token, { preferSoftwareEncode: false });
     if (res.ok) {
       this.recoveryStage = tier.nextStage;
-      this.enterLiveState(res.session);
+      this.enterLiveState(res.session, res.initialVideoBytes);
       return { recovered: true, cancelled: false };
     }
     if (res.cancelled || !this.isTokenActive(token)) {
@@ -1119,7 +1176,7 @@ export class CameraController extends EventEmitter {
 
         this.recoveryStage = 0;
         this.backoffIndex = 0;
-        this.enterLiveState(result.session);
+        this.enterLiveState(result.session, result.initialVideoBytes);
       });
     }, delayMs);
   }
